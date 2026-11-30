@@ -72,6 +72,7 @@ production_gate_patterns=(
     Migrations
     MigrationTableRebuildTests
     StructDesignTimeWorkflowTests
+    NativeAotWorkflowTests
     RetryingExecutionStrategyTests
     HiLoKeyGenerationTests
 )
@@ -103,6 +104,7 @@ compatibility_patterns=(
     QualifyAndAsOfJoinTests
     MapAndNestedListTests
     StoreTypeMappingTests
+    NativeAotMappingTests
 )
 
 to_filter() {

@@ -30,6 +30,19 @@ All notable changes to `DuckDB.EFCoreProvider` are documented here. The package 
   `EF.Functions.Collate(...)`, keep it, and foreign keys compared with their principal keys, as in navigations and
   `Include`, stay case-sensitive, as do group element lookups. DuckDB evaluates these comparisons over each row with `lower(...)`, so they do not use an index.
   `UseCaseInsensitiveStringSearches()` still covers only `StartsWith`, `Contains` and `EndsWith`.
+- NativeAOT: applications published with `PublishAot`, using a compiled model and precompiled queries, now run on
+  native DuckDB and DuckLake. `dbcontext optimize` rejected models with `DECIMAL` columns, and precompiled queries
+  reading `DateTimeOffset`, `TIMETZ`, `BLOB`, `BLOB[]`, MAP or STRUCT key values failed to compile because they
+  call provider helpers that were not public. At run time, LIST properties, local-list `Contains`, MAP writes and
+  `TimeSpan` and `char` reads failed. LIST mappings in compiled models now receive their converter, comparer and
+  JSON reader/writer as factories, so they need no runtime generic instantiation, and the `TimeSpan` and `char`
+  mappings keep the provider's converter, which precompiled queries cast to. Without dynamic code, LIST values are
+  copied element by element, MAP parameters bind through a non-generic ordered dictionary, and a LIST mapping that
+  cannot be instantiated, such as for a `Contains` parameter, falls back to a non-generic mapping. Reading
+  value-type LIST and MAP columns still needs a DuckDB.NET change. The README lists this and EF Core's own
+  NativeAOT gaps.
+- `DuckDBDecimalTypeMapping.Default` is now a static property rather than a field, as compiled models require.
+  It is in an internal namespace, but code compiled against the field must be recompiled.
 
 ## 1.34.0
 

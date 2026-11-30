@@ -1,25 +1,10 @@
-using DuckDB.EFCoreProvider.Extensions;
-using Microsoft.EntityFrameworkCore.Design;
-using Microsoft.EntityFrameworkCore.Metadata;
-using System.Diagnostics;
-using System.Reflection;
-using System.Runtime.InteropServices;
 using Xunit;
+using static Microsoft.EntityFrameworkCore.DesignTimeWorkflow;
 
 namespace Microsoft.EntityFrameworkCore;
 
 public sealed class StructDesignTimeWorkflowTests
 {
-    private static readonly string EFCoreVersion = BuildMetadata("EFCoreVersion");
-    private static readonly string TargetFramework = BuildMetadata("TestTargetFramework");
-
-    private static string BuildMetadata(string key)
-        => typeof(StructDesignTimeWorkflowTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-            .Single(attribute => attribute.Key == key).Value!;
-
-    private static string ToolDirectory(string repositoryRoot)
-        => TargetFramework == "net11.0" ? Path.Combine(repositoryRoot, ".config", "ef11") : repositoryRoot;
-
     [Fact]
     public void Generated_migration_and_compiled_model_workflows_compile_and_preserve_struct_guards()
     {
@@ -36,12 +21,7 @@ public sealed class StructDesignTimeWorkflowTests
 
             var repositoryRoot = FindRepositoryRoot();
             RunDotnet(root, "build");
-            var toolVersion = RunDotnet(
-                ToolDirectory(repositoryRoot),
-                ["tool", "run", "dotnet-ef", "--", "--version"],
-                environment: null,
-                failureHint: "Run 'scripts/restore-tools.sh' from the repository root before running this test.");
-            Assert.Contains(EFCoreVersion, toolVersion, StringComparison.Ordinal);
+            VerifyToolVersion(repositoryRoot);
 
             RunEf(repositoryRoot, root, "migrations", "add", "InitialStruct", "--no-build");
             Assert.NotEmpty(Directory.GetFiles(Path.Combine(root, "Migrations"), "*.cs"));
@@ -80,138 +60,6 @@ public sealed class StructDesignTimeWorkflowTests
                 Directory.Delete(root, recursive: true);
             }
         }
-    }
-
-    private static string FindProviderProject()
-    {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
-        {
-            var project = Path.Combine(
-                directory.FullName,
-                "src",
-                "DuckDB.EFCoreProvider",
-                "DuckDB.EFCoreProvider.csproj");
-            if (File.Exists(project))
-            {
-                return project;
-            }
-        }
-
-        throw new InvalidOperationException("Could not locate the provider project from the functional-test output directory.");
-    }
-
-    private static string FindRepositoryRoot()
-    {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
-        {
-            if (File.Exists(Path.Combine(directory.FullName, ".config", "dotnet-tools.json")))
-            {
-                return directory.FullName;
-            }
-        }
-
-        throw new InvalidOperationException(
-            "Could not locate the repository tool manifest from the functional-test output directory.");
-    }
-
-    private static string CreateProjectFile(string providerProject)
-        => $"""
-            <Project Sdk="Microsoft.NET.Sdk">
-              <PropertyGroup>
-                <OutputType>Exe</OutputType>
-                <TargetFramework>{TargetFramework}</TargetFramework>
-                <RuntimeIdentifier>{RuntimeInformation.RuntimeIdentifier}</RuntimeIdentifier>
-                <Nullable>enable</Nullable>
-                <ImplicitUsings>enable</ImplicitUsings>
-              </PropertyGroup>
-              <ItemGroup>
-                <ProjectReference Include="{providerProject.Replace("&", "&amp;")}" />
-                <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="{EFCoreVersion}">
-                  <PrivateAssets>all</PrivateAssets>
-                </PackageReference>
-              </ItemGroup>
-            </Project>
-            """;
-
-    private static void RunEf(
-        string repositoryRoot,
-        string project,
-        params string[] arguments)
-        => RunEf(repositoryRoot, project, arguments, environment: null);
-
-    private static void RunEf(
-        string repositoryRoot,
-        string project,
-        string[] arguments,
-        (string Name, string Value)? environment)
-    {
-        var commandArguments = arguments.ToList();
-        commandArguments.Add("--project");
-        commandArguments.Add(project);
-        commandArguments.Add("--startup-project");
-        commandArguments.Add(project);
-
-        RunDotnet(
-            ToolDirectory(repositoryRoot),
-            ["tool", "run", "dotnet-ef", "--", .. commandArguments],
-            environment,
-            "Run 'scripts/restore-tools.sh' from the repository root before running this test.");
-    }
-
-    private static string RunDotnet(
-        string workingDirectory,
-        params string[] arguments)
-    {
-        return RunDotnet(workingDirectory, arguments, environment: null);
-    }
-
-    private static string RunDotnet(
-        string workingDirectory,
-        string[] arguments,
-        (string Name, string Value)? environment,
-        string? failureHint = null)
-    {
-        using var process = new Process
-        {
-            StartInfo = new ProcessStartInfo
-            {
-                FileName = "dotnet",
-                WorkingDirectory = workingDirectory,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false
-            }
-        };
-        foreach (var argument in arguments)
-        {
-            process.StartInfo.ArgumentList.Add(argument);
-        }
-
-        // Preview SDK build servers may retain redirected stdout after the CLI exits, leaving
-        // ReadToEndAsync waiting indefinitely. Each temporary consumer owns its build process.
-        process.StartInfo.Environment["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0";
-        process.StartInfo.Environment["MSBUILDDISABLENODEREUSE"] = "1";
-        if (arguments[0] == "build")
-        {
-            process.StartInfo.ArgumentList.Add("--disable-build-servers");
-        }
-
-        if (environment is { } variable)
-        {
-            process.StartInfo.Environment[variable.Name] = variable.Value;
-        }
-
-        process.Start();
-        var output = process.StandardOutput.ReadToEndAsync();
-        var error = process.StandardError.ReadToEndAsync();
-        process.WaitForExit();
-        var text = output.GetAwaiter().GetResult() + Environment.NewLine + error.GetAwaiter().GetResult();
-
-        Assert.True(
-            process.ExitCode == 0,
-            $"dotnet {string.Join(" ", arguments)} failed with exit code {process.ExitCode}.{Environment.NewLine}{text}"
-            + (failureHint is null ? string.Empty : Environment.NewLine + failureHint));
-        return text;
     }
 
     private const string ConsumerSource = """"

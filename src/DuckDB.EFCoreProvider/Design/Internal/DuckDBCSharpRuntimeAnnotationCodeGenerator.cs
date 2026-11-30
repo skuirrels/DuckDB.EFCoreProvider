@@ -1,10 +1,13 @@
 ﻿using DuckDB.EFCoreProvider.Metadata;
 using DuckDB.EFCoreProvider.Metadata.Internal;
 using DuckDB.EFCoreProvider.Storage.Internal;
+using DuckDB.EFCoreProvider.Storage.ValueConverters;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
+using Microsoft.EntityFrameworkCore.ChangeTracking.Internal;
 using Microsoft.EntityFrameworkCore.Design.Internal;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.EntityFrameworkCore.Storage.Json;
 
 namespace DuckDB.EFCoreProvider.Design.Internal;
 
@@ -27,7 +30,9 @@ public class DuckDBCSharpRuntimeAnnotationCodeGenerator : RelationalCSharpRuntim
     /// <remarks>
     ///     MAP and LIST mappings are rebuilt from their constructors and child mappings. <c>Default.Clone(...)</c>
     ///     cannot carry a MAP's key and value mappings, and EF cannot render a LIST converter's looping expression
-    ///     tree as C#, so the constructor recreates the converter and comparer instead.
+    ///     tree as C#, so the constructor recreates the converter and comparer instead. A LIST mapping also receives
+    ///     factories that name its converter, comparer and JSON reader/writer types, so the generated code needs no
+    ///     runtime generic instantiation and can run under NativeAOT.
     /// </remarks>
 #if NET11_0_OR_GREATER
     public override bool Create(CoreTypeMapping typeMapping, CSharpRuntimeAnnotationCodeGeneratorParameters parameters)
@@ -47,6 +52,31 @@ public class DuckDBCSharpRuntimeAnnotationCodeGenerator : RelationalCSharpRuntim
             ? CreateFromConstructor((RelationalTypeMapping)typeMapping, childMappings, parameters)
             : base.Create(typeMapping, parameters, valueComparer, keyValueComparer, providerValueComparer);
 #endif
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     EF re-creates a converter that differs from the default mapping's as a plain
+    ///     <c>ValueConverter&lt;TModel, TProvider&gt;</c>, but precompiled queries cast it to its original type. The
+    ///     <see cref="TimeSpan" /> mapping is therefore cloned from <see cref="DuckDBTimeTypeMapping.TimeSpanDefault" />,
+    ///     which already holds the provider's converter.
+    /// </remarks>
+    protected override CoreTypeMapping? CreateDefaultTypeMapping(
+        CoreTypeMapping typeMapping,
+        CSharpRuntimeAnnotationCodeGeneratorParameters parameters)
+    {
+        var timeSpanDefault = DuckDBTimeTypeMapping.TimeSpanDefault;
+        if (typeMapping is not DuckDBTimeTypeMapping || typeMapping.Converter != timeSpanDefault.Converter)
+        {
+            return base.CreateDefaultTypeMapping(typeMapping, parameters);
+        }
+
+        AddNamespace(typeof(DuckDBTimeTypeMapping), parameters.Namespaces);
+        parameters.MainBuilder
+            .Append(Dependencies.CSharpHelper.Reference(typeof(DuckDBTimeTypeMapping)))
+            .Append(".")
+            .Append(nameof(DuckDBTimeTypeMapping.TimeSpanDefault));
+        return typeMapping == timeSpanDefault ? null : timeSpanDefault;
+    }
 
     private static bool TryGetChildMappings(
         CoreTypeMapping typeMapping,
@@ -82,10 +112,112 @@ public class DuckDBCSharpRuntimeAnnotationCodeGenerator : RelationalCSharpRuntim
             created &= Create(childMapping, parameters);
         }
 
+        if (typeMapping is DuckDBArrayTypeMapping listMapping
+            && TryGetListFactories(listMapping, parameters.Namespaces) is { } factories)
+        {
+            foreach (var factory in factories)
+            {
+                parameters.MainBuilder.AppendLine(",").Append(factory);
+            }
+        }
+
         parameters.MainBuilder
             .Append(")")
             .DecrementIndent();
         return created;
+    }
+
+    // Returns the converter, comparer and JSON reader/writer factory arguments of the LIST mapping constructor, or
+    // null when a component is not one the mapping creates itself, in which case the plain constructor is used.
+    private IReadOnlyList<string>? TryGetListFactories(DuckDBArrayTypeMapping mapping, ISet<string> namespaces)
+    {
+        var mappingType = mapping.GetType();
+        if (!mappingType.IsGenericType
+            || mappingType.GetGenericTypeDefinition() != typeof(DuckDBArrayTypeMapping<,,>))
+        {
+            return null;
+        }
+
+        var collectionType = mappingType.GetGenericArguments()[0];
+        var elementType = mappingType.GetGenericArguments()[2];
+        var code = Dependencies.CSharpHelper;
+
+        string converter;
+        switch (mapping.Converter)
+        {
+            case null:
+                converter = "null";
+                break;
+            case var listConverter when IsGeneric(listConverter.GetType(), typeof(DuckDBArrayConverter<,,>)):
+                AddNamespace(listConverter.GetType(), namespaces);
+                converter = $"static elementConverter => new {code.Reference(listConverter.GetType())}(elementConverter)";
+                break;
+            default:
+                return null;
+        }
+
+        string comparer;
+        var comparerType = mapping.Comparer.GetType();
+        if (collectionType.IsArray && collectionType.GetArrayRank() > 1)
+        {
+            comparer = "null";
+        }
+        else if (IsGeneric(comparerType, typeof(ListOfValueTypesComparer<,>))
+                 || IsGeneric(comparerType, typeof(ListOfReferenceTypesComparer<,>)))
+        {
+            AddNamespace(comparerType, namespaces);
+            comparer = $"static elementComparer => new {code.Reference(comparerType)}(elementComparer)";
+        }
+        else if (IsGeneric(comparerType, typeof(ListOfNullableValueTypesComparer<,>)))
+        {
+            AddNamespace(comparerType, namespaces);
+            var argument = "elementComparer";
+
+            // The mapping hands the factory the element comparer before EF's nullable wrapper, which it would
+            // otherwise create with MakeGenericType.
+            if (elementType.IsNullableValueType() && !mapping.ElementTypeMapping.Comparer.Type.IsNullableValueType())
+            {
+                var nullableComparerType = typeof(NullableValueComparer<>).MakeGenericType(comparerType.GetGenericArguments()[1]);
+                AddNamespace(nullableComparerType, namespaces);
+                argument = $"new {code.Reference(nullableComparerType)}(elementComparer)";
+            }
+
+            comparer = $"static elementComparer => new {code.Reference(comparerType)}({argument})";
+        }
+        else
+        {
+            return null;
+        }
+
+        string jsonReaderWriter;
+        var readerWriterType = mapping.JsonValueReaderWriter?.GetType();
+        if (readerWriterType is null)
+        {
+            jsonReaderWriter = "null";
+        }
+        else if (IsGeneric(readerWriterType, typeof(JsonCollectionOfStructsReaderWriter<,>))
+                 || IsGeneric(readerWriterType, typeof(JsonCollectionOfNullableStructsReaderWriter<,>)))
+        {
+            var elementReaderWriterType = typeof(JsonValueReaderWriter<>).MakeGenericType(readerWriterType.GetGenericArguments()[1]);
+            AddNamespace(readerWriterType, namespaces);
+            AddNamespace(elementReaderWriterType, namespaces);
+            jsonReaderWriter = $"static elementReaderWriter => new {code.Reference(readerWriterType)}"
+                + $"(({code.Reference(elementReaderWriterType)})elementReaderWriter)";
+        }
+        else if (IsGeneric(readerWriterType, typeof(JsonCollectionOfReferencesReaderWriter<,>)))
+        {
+            AddNamespace(readerWriterType, namespaces);
+            jsonReaderWriter = $"static elementReaderWriter => new {code.Reference(readerWriterType)}(elementReaderWriter)";
+        }
+        else
+        {
+            return null;
+        }
+
+        return [converter, comparer, jsonReaderWriter];
+
+        static bool IsGeneric(Type type, Type definition)
+            => type.IsGenericType && type.GetGenericTypeDefinition() == definition;
     }
 
     public override void Generate(IModel model, CSharpRuntimeAnnotationCodeGeneratorParameters parameters)

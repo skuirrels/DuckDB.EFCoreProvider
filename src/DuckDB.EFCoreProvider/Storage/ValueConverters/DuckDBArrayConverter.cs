@@ -2,6 +2,7 @@
 using System.Collections;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using static System.Linq.Expressions.Expression;
 
 namespace DuckDB.EFCoreProvider.Storage.ValueConverters;
@@ -18,6 +19,13 @@ public class DuckDBArrayConverter<TModelCollection, TConcreteModelCollection, TP
     where TConcreteModelCollection : IEnumerable
     where TProviderCollection : IEnumerable
 {
+    // Set only when dynamic code is unavailable (NativeAOT). The converter then copies collections with ordinary
+    // generic code instead of compiling or interpreting the looping expression tree.
+    private readonly Func<TModelCollection, TProviderCollection>? _copyToProvider;
+    private readonly Func<TProviderCollection, TModelCollection>? _copyFromProvider;
+    private readonly Func<object?, object?>? _copyToProviderUntyped;
+    private readonly Func<object?, object?>? _copyFromProviderUntyped;
+
     public virtual ValueConverter? ElementConverter { get; }
 
     public DuckDBArrayConverter()
@@ -27,8 +35,8 @@ public class DuckDBArrayConverter<TModelCollection, TConcreteModelCollection, TP
 
     public DuckDBArrayConverter(ValueConverter? elementConverter)
         : base(
-            ArrayConversionExpression<TModelCollection, TProviderCollection, TProviderCollection>(elementConverter?.ConvertToProviderExpression),
-            ArrayConversionExpression<TProviderCollection, TModelCollection, TConcreteModelCollection>(elementConverter?.ConvertFromProviderExpression)
+            ConversionExpression<TModelCollection, TProviderCollection, TProviderCollection>(elementConverter, toProvider: true),
+            ConversionExpression<TProviderCollection, TModelCollection, TConcreteModelCollection>(elementConverter, toProvider: false)
 #if NET11_0_OR_GREATER
             // Both expressions already preserve null. Declaring this also keeps EF11's JSON-string
             // collection materializer from intercepting native DuckDB LIST/ARRAY conversions.
@@ -58,6 +66,127 @@ public class DuckDBArrayConverter<TModelCollection, TConcreteModelCollection, TP
         }
 
         ElementConverter = elementConverter;
+
+        if (!RuntimeFeature.IsDynamicCodeSupported)
+        {
+            var convertToProvider = ElementConversion(elementConverter, toProvider: true);
+            var convertFromProvider = ElementConversion(elementConverter, toProvider: false);
+            var copyToProvider = _copyToProvider =
+                input => CopyCollection<TModelCollection, TProviderCollection, TProviderCollection>(input, convertToProvider);
+            var copyFromProvider = _copyFromProvider =
+                input => CopyCollection<TProviderCollection, TModelCollection, TConcreteModelCollection>(input, convertFromProvider);
+            _copyToProviderUntyped = value => value is null ? null : copyToProvider((TModelCollection)value);
+            _copyFromProviderUntyped = value => value is null ? null : copyFromProvider((TProviderCollection)value);
+        }
+    }
+
+    /// <inheritdoc />
+    public override Func<TModelCollection, TProviderCollection> ConvertToProviderTyped
+        => _copyToProvider ?? base.ConvertToProviderTyped;
+
+    /// <inheritdoc />
+    public override Func<TProviderCollection, TModelCollection> ConvertFromProviderTyped
+        => _copyFromProvider ?? base.ConvertFromProviderTyped;
+
+    /// <inheritdoc />
+    public override Func<object?, object?> ConvertToProvider
+        => _copyToProviderUntyped ?? base.ConvertToProvider;
+
+    /// <inheritdoc />
+    public override Func<object?, object?> ConvertFromProvider
+        => _copyFromProviderUntyped ?? base.ConvertFromProvider;
+
+    // The looping expression tree reflects over the collection types' members, which trimming removes, so without
+    // dynamic code the expression is a call to the same copy the typed delegates use. The C# compiler emits that
+    // expression tree with metadata tokens, so it needs no member lookup by name.
+    private static Expression<Func<TInput, TOutput>> ConversionExpression<TInput, TOutput, TConcreteOutput>(
+        ValueConverter? elementConverter,
+        bool toProvider)
+    {
+        if (RuntimeFeature.IsDynamicCodeSupported)
+        {
+            return ArrayConversionExpression<TInput, TOutput, TConcreteOutput>(
+                toProvider ? elementConverter?.ConvertToProviderExpression : elementConverter?.ConvertFromProviderExpression);
+        }
+
+        var convertElement = ElementConversion(elementConverter, toProvider);
+        return input => CopyCollection<TInput, TOutput, TConcreteOutput>(input, convertElement);
+    }
+
+    private static Func<object?, object?>? ElementConversion(ValueConverter? elementConverter, bool toProvider)
+        => elementConverter is null
+            ? null
+            : toProvider
+                ? value => elementConverter.ConvertToProvider(value)
+                : value => elementConverter.ConvertFromProvider(value);
+
+    // Copies element by element through the non-generic collection interfaces. Elements are boxed, which the
+    // expression-tree path avoids, but nothing here needs code generated at run time. Elements are written straight
+    // into the output; only an array built from a source of unknown length is buffered first.
+    internal static TOutput CopyCollection<TInput, TOutput, TConcreteOutput>(TInput input, Func<object?, object?>? convertElement)
+    {
+        if (input is null)
+        {
+            return default!;
+        }
+
+        var source = (IEnumerable)input;
+        if (typeof(TConcreteOutput).IsArray)
+        {
+            if (source is ICollection collection)
+            {
+                return (TOutput)(object)ToArray(collection, convertElement);
+            }
+
+            var buffer = new List<object?>();
+            foreach (var element in source)
+            {
+                buffer.Add(Convert(element, convertElement));
+            }
+
+            return (TOutput)(object)ToArray(buffer, convertElement: null);
+        }
+
+        // Activator.CreateInstance<T>() is resolved when this generic method is compiled, so it needs no reflection
+        // metadata; a reflection lookup of the constructor could be trimmed away.
+        object? output;
+        try
+        {
+            output = Activator.CreateInstance<TConcreteOutput>();
+        }
+        catch (MissingMethodException)
+        {
+            output = null;
+        }
+
+        if (output is not IList { IsReadOnly: false, IsFixedSize: false } list)
+        {
+            throw new NotSupportedException(
+                $"Collection type '{typeof(TConcreteOutput)}' cannot be materialized without dynamic code. "
+                + "Use an array or a list type with a public parameterless constructor when publishing with NativeAOT.");
+        }
+
+        foreach (var element in source)
+        {
+            list.Add(Convert(element, convertElement));
+        }
+
+        return (TOutput)output;
+
+        static object? Convert(object? element, Func<object?, object?>? convertElement)
+            => element is null || convertElement is null ? element : convertElement(element);
+
+        static Array ToArray(ICollection elements, Func<object?, object?>? convertElement)
+        {
+            var array = Array.CreateInstanceFromArrayType(typeof(TConcreteOutput), elements.Count);
+            var index = 0;
+            foreach (var element in elements)
+            {
+                array.SetValue(Convert(element, convertElement), index++);
+            }
+
+            return array;
+        }
     }
 
     private static Expression<Func<TInput, TOutput>> ArrayConversionExpression<TInput, TOutput, TConcreteOutput>(LambdaExpression? elementConversionExpression)

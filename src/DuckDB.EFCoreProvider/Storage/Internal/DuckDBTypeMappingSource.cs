@@ -2,6 +2,7 @@
 using Microsoft.EntityFrameworkCore.Storage;
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 
@@ -22,7 +23,8 @@ public class DuckDBTypeMappingSource : RelationalTypeMappingSource
     private static readonly DuckDBByteTypeMapping ByteTypeMapping = new();
     private static readonly DuckDBDateOnlyTypeMapping DateTypeMapping = new();
 
-    private static readonly DuckDBCharTypeMapping CharTypeMapping = new();
+    // Compiled models keep the converter only when it is the same instance as the one on Default.
+    private static readonly DuckDBCharTypeMapping CharTypeMapping = DuckDBCharTypeMapping.Default;
     private static readonly DuckDBDoubleTypeMapping DoubleTypeMapping = new();
     private static readonly DuckDBFloatTypeMapping FloatTypeMapping = new();
     private static readonly DuckDBGuidTypeMapping GuidTypeMapping = new();
@@ -238,9 +240,8 @@ public class DuckDBTypeMappingSource : RelationalTypeMappingSource
 
                     concreteCollectionType = FindTypeToInstantiate(modelClrType, elementType);
 
-                    return (DuckDBArrayTypeMapping)Activator.CreateInstance(
-                        typeof(DuckDBArrayTypeMapping<,,>).MakeGenericType(modelClrType, concreteCollectionType, elementType),
-                        relationalElementMapping)!;
+                    return CreateArrayMapping(
+                        storeType: null, modelClrType, concreteCollectionType, elementType, relationalElementMapping);
                 }
 
             case var _ when storeType.EndsWith("[]", StringComparison.Ordinal):
@@ -267,9 +268,8 @@ public class DuckDBTypeMappingSource : RelationalTypeMappingSource
                         Debug.Assert(elementType is not null, "elementType is null");
                     }
 
-                    return (DuckDBArrayTypeMapping)Activator.CreateInstance(
-                        typeof(DuckDBArrayTypeMapping<,,>).MakeGenericType(modelClrType, concreteCollectionType, elementType),
-                        storeType, relationalElementMapping)!;
+                    return CreateArrayMapping(
+                        storeType, modelClrType, concreteCollectionType, elementType!, relationalElementMapping);
                 }
 
 #pragma warning disable EF1001 // SelectExpression constructors are pubternal
@@ -317,6 +317,32 @@ public class DuckDBTypeMappingSource : RelationalTypeMappingSource
             }
 
             return collectionType;
+        }
+    }
+
+    // Without dynamic code (NativeAOT), a closed DuckDBArrayTypeMapping exists only if the application's code names it,
+    // as compiled models do for property mappings. A collection mapping resolved at run time, such as the mapping of a
+    // Contains parameter, then falls back to a mapping that needs no generic instantiation.
+    private static DuckDBArrayTypeMapping CreateArrayMapping(
+        string? storeType,
+        Type modelClrType,
+        Type concreteCollectionType,
+        Type elementType,
+        RelationalTypeMapping elementMapping)
+    {
+        try
+        {
+            var mappingType = typeof(DuckDBArrayTypeMapping<,,>).MakeGenericType(modelClrType, concreteCollectionType, elementType);
+            return (DuckDBArrayTypeMapping)(storeType is null
+                ? Activator.CreateInstance(mappingType, elementMapping)
+                : Activator.CreateInstance(mappingType, storeType, elementMapping))!;
+        }
+        catch (Exception exception) when (!RuntimeFeature.IsDynamicCodeSupported
+            && exception is NotSupportedException
+                or MissingMethodException
+                or TargetInvocationException { InnerException: NotSupportedException or MissingMethodException })
+        {
+            return new DuckDBUntypedArrayTypeMapping(storeType ?? elementMapping.StoreType + "[]", modelClrType, elementMapping);
         }
     }
 

@@ -33,7 +33,7 @@ public class DuckDBTimeTypeMapping : RelationalTypeMapping
 
     private static readonly MethodInfo ConvertTimeTzToTimeOnlyMethod = typeof(DuckDBTimeTypeMapping).GetMethod(
         nameof(ConvertTimeTzToTimeOnly),
-        BindingFlags.NonPublic | BindingFlags.Static)!;
+        BindingFlags.Public | BindingFlags.Static)!;
 
     // Keyed by store-type name rather than DuckDBType because the DuckDBType enum does not contain TIME_NS.
     private static readonly IReadOnlyDictionary<string, string> Formats = new Dictionary<string, string>
@@ -79,6 +79,13 @@ public class DuckDBTimeTypeMapping : RelationalTypeMapping
     ///     The <c>TIME</c> mapping that compiled models clone. The clone takes its DuckDB type from the store type.
     /// </summary>
     public static DuckDBTimeTypeMapping Default => (DuckDBTimeTypeMapping)Time;
+
+    /// <summary>
+    ///     The <see cref="System.TimeSpan" /> mapping that compiled models clone, so the clone keeps the provider's
+    ///     converter instance. Precompiled queries cast the converter to its own type, which a converter EF re-creates
+    ///     in generated code does not have.
+    /// </summary>
+    public static DuckDBTimeTypeMapping TimeSpanDefault => (DuckDBTimeTypeMapping)TimeSpan;
 
     public DuckDBTimeTypeMapping(
         string storeType,
@@ -134,7 +141,15 @@ public class DuckDBTimeTypeMapping : RelationalTypeMapping
             ? Expression.Call(ConvertTimeTzToTimeOnlyMethod, expression)
             : expression;
 
-    private static TimeOnly ConvertTimeTzToTimeOnly(DuckDBTimeTz value)
+    /// <summary>
+    ///     This is an internal API that supports the Entity Framework Core infrastructure and not subject to
+    ///     the same compatibility standards as public APIs. It may be changed or removed without notice in
+    ///     any release.
+    /// </summary>
+    /// <remarks>
+    ///     Public because precompiled queries call it directly from generated shaper code.
+    /// </remarks>
+    public static TimeOnly ConvertTimeTzToTimeOnly(DuckDBTimeTz value)
         => value.Time;
 
     /// <inheritdoc />

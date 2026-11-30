@@ -17,7 +17,10 @@ public class DuckDBDecimalTypeMapping : DecimalTypeMapping
     private const int DefaultPrecision = 18;
     private const int DefaultScale = 3;
 
-    public static new readonly DuckDBDecimalTypeMapping Default = new(DefaultPrecision, DefaultScale);
+    /// <summary>
+    ///     The default mapping, which compiled models clone from. EF requires a static property, not a field.
+    /// </summary>
+    public static new DuckDBDecimalTypeMapping Default { get; } = new(DefaultPrecision, DefaultScale);
 
     public DuckDBDecimalTypeMapping(int? precision = null, int? scale = null)
         : base(new RelationalTypeMappingParameters(
