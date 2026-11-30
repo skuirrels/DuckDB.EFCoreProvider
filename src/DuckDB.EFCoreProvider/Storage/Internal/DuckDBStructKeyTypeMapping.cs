@@ -21,10 +21,10 @@ namespace DuckDB.EFCoreProvider.Storage.Internal;
 public sealed class DuckDBStructKeyTypeMapping : RelationalTypeMapping
 {
     private static readonly MethodInfo ReadStructKeyMethod = typeof(DuckDBStructKeyTypeMapping).GetMethod(
-        nameof(ReadStructKey), BindingFlags.NonPublic | BindingFlags.Static)!;
+        nameof(ReadStructKey), BindingFlags.Public | BindingFlags.Static)!;
 
     private static readonly MethodInfo HasStructKeyMethod = typeof(DuckDBStructKeyTypeMapping).GetMethod(
-        nameof(HasStructKey), BindingFlags.NonPublic | BindingFlags.Static)!;
+        nameof(HasStructKey), BindingFlags.Public | BindingFlags.Static)!;
 
     private readonly Type _leafClrType;
     private readonly IReadOnlyList<string> _fieldPath;
@@ -201,7 +201,15 @@ public sealed class DuckDBStructKeyTypeMapping : RelationalTypeMapping
     public override string GenerateSqlLiteral(object? value)
         => throw new NotSupportedException("A whole-struct extraction mapping cannot be used for SQL literals.");
 
-    private static T ReadStructKey<T>(object? value, string[] path)
+    /// <summary>
+    ///     This is an internal API that supports the Entity Framework Core infrastructure and not subject to
+    ///     the same compatibility standards as public APIs. It may be changed or removed without notice in
+    ///     any release.
+    /// </summary>
+    /// <remarks>
+    ///     Public because precompiled queries call it directly from generated shaper code.
+    /// </remarks>
+    public static T ReadStructKey<T>(object? value, string[] path)
     {
         object? current = value is DBNull ? null : value;
         for (var i = 0; i < path.Length; i++)
@@ -228,7 +236,15 @@ public sealed class DuckDBStructKeyTypeMapping : RelationalTypeMapping
         return (T)ConvertToClr(current, typeof(T))!;
     }
 
-    private static bool HasStructKey(object? value, string[] path)
+    /// <summary>
+    ///     This is an internal API that supports the Entity Framework Core infrastructure and not subject to
+    ///     the same compatibility standards as public APIs. It may be changed or removed without notice in
+    ///     any release.
+    /// </summary>
+    /// <remarks>
+    ///     Public because precompiled queries call it directly from generated shaper code.
+    /// </remarks>
+    public static bool HasStructKey(object? value, string[] path)
     {
         object? current = value;
         for (var i = 0; i < path.Length; i++)

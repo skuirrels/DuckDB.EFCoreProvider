@@ -1368,6 +1368,35 @@ versioning / breaking-change policy, and [SECURITY.md](SECURITY.md) for vulnerab
 The [type-mapping guide](docs/TYPE-MAPPINGS.md) distinguishes EF entity-property mappings from the broader raw
 DuckDB.NET reader value surface.
 
+### NativeAOT
+
+Applications published with `PublishAot` can use the provider on native DuckDB and DuckLake, with EF Core's compiled
+model and precompiled queries:
+
+```bash
+dotnet ef dbcontext optimize --precompile-queries --nativeaot
+```
+
+Add `Microsoft.EntityFrameworkCore.GeneratedInterceptors` to the project's `InterceptorsNamespaces`, as EF Core's
+NativeAOT guide describes. The test suite publishes a NativeAOT consumer for each profile and runs `SaveChanges`,
+`Include`, local-list `Contains`, LIST predicates, `GroupBy`, `ExecuteUpdate`, `FromSql`, `BulkInsert` and `Upsert`
+against it, with `DECIMAL`, timestamp, `TIMETZ`, `TimeSpan`, `char`, `BLOB`, `VARCHAR[]` and `BLOB[]` columns.
+
+Limits under NativeAOT:
+
+- LIST columns of value-type elements, such as `int[]` or `List<Guid>`, and MAP columns can be written and used in
+  query predicates and parameters, but not read into entities or projections. DuckDB.NET creates the CLR
+  collection for these values with runtime generic instantiation, which NativeAOT cannot do. Lists of `string` and
+  `byte[]` read normally.
+- `EnsureCreated()` needs the design-time model, so create the schema from a migrations script or from
+  `dotnet ef dbcontext script` instead.
+- A list property's collection type must be an array or a list type with a public parameterless constructor.
+- EF Core has NativeAOT gaps of its own, found with EF Core 10.0.10 and reproduced with SQLite where noted. Run
+  `dbcontext optimize` for one context type per project, because query precompilation fails on queries of
+  another context type. Use `PropertyAccessMode.Property` if the model has primitive collections, because the
+  generated backing-field accessors for them fail at run time. Enum properties fail when read, and
+  `SqlQuery<T>` fails during query precompilation; SQLite shows both.
+
 ## Performance
 
 DuckDB is a columnar analytical engine, which shapes performance:

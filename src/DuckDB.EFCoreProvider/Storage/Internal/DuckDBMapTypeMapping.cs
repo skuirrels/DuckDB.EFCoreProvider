@@ -3,11 +3,13 @@ using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using System.Collections;
+using System.Collections.Specialized;
 using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Linq.Expressions;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 namespace DuckDB.EFCoreProvider.Storage.Internal;
@@ -87,7 +89,7 @@ public class DuckDBMapTypeMapping<TDictionary, TKey, TValue> : DuckDBMapTypeMapp
 {
     private static readonly MethodInfo ConvertFromProviderMethod =
         typeof(DuckDBMapTypeMapping<TDictionary, TKey, TValue>)
-            .GetMethod(nameof(ConvertFromProvider), BindingFlags.Static | BindingFlags.NonPublic)!;
+            .GetMethod(nameof(ConvertFromProvider), BindingFlags.Static | BindingFlags.Public)!;
 
     private readonly RelationalTypeMapping _keyTypeMapping;
     private readonly RelationalTypeMapping _valueTypeMapping;
@@ -95,8 +97,8 @@ public class DuckDBMapTypeMapping<TDictionary, TKey, TValue> : DuckDBMapTypeMapp
         typeof(DuckDBMapTypeMapping<TDictionary, TKey, TValue>)
             .GetMethod(nameof(ConvertToProvider), BindingFlags.Static | BindingFlags.NonPublic)!;
 
-    private readonly Type _providerDictionaryType;
-    private readonly Func<TDictionary, ValueConverter?, ValueConverter?, IDictionary> _convertToProvider;
+    private Type? _providerDictionaryType;
+    private Func<TDictionary, ValueConverter?, ValueConverter?, IDictionary>? _convertToProvider;
 
     public DuckDBMapTypeMapping(RelationalTypeMapping keyTypeMapping, RelationalTypeMapping valueTypeMapping)
         : this(CreateStoreType(keyTypeMapping, valueTypeMapping), keyTypeMapping, valueTypeMapping)
@@ -132,11 +134,25 @@ public class DuckDBMapTypeMapping<TDictionary, TKey, TValue> : DuckDBMapTypeMapp
 
         _keyTypeMapping = keyTypeMapping;
         _valueTypeMapping = valueTypeMapping;
-        _providerDictionaryType = typeof(Dictionary<,>).MakeGenericType(ProviderKeyType, ProviderValueType);
-        _convertToProvider = ConvertToProviderMethod
-            .MakeGenericMethod(ProviderKeyType, ProviderValueType)
-            .CreateDelegate<Func<TDictionary, ValueConverter?, ValueConverter?, IDictionary>>();
     }
+
+    // Without key or value converters the provider dictionary is Dictionary<TKey, TValue>, which needs no runtime
+    // generic instantiation. Compiled models construct this mapping at startup, so NativeAOT applications must not
+    // reach MakeGenericType or MakeGenericMethod for an unconverted map.
+    private bool HasConverters
+        => KeyTypeMapping.Converter is not null || ValueTypeMapping.Converter is not null;
+
+    private Type ProviderDictionaryType
+        => _providerDictionaryType ??= HasConverters
+            ? typeof(Dictionary<,>).MakeGenericType(ProviderKeyType, ProviderValueType)
+            : typeof(Dictionary<TKey, TValue>);
+
+    private Func<TDictionary, ValueConverter?, ValueConverter?, IDictionary> ConvertToProviderDelegate
+        => _convertToProvider ??= HasConverters
+            ? ConvertToProviderMethod
+                .MakeGenericMethod(ProviderKeyType, ProviderValueType)
+                .CreateDelegate<Func<TDictionary, ValueConverter?, ValueConverter?, IDictionary>>()
+            : ConvertToProvider<TKey, TValue>;
 
     /// <inheritdoc />
     public override RelationalTypeMapping KeyTypeMapping
@@ -214,11 +230,11 @@ public class DuckDBMapTypeMapping<TDictionary, TKey, TValue> : DuckDBMapTypeMapp
 
     /// <inheritdoc />
     public override MethodInfo GetDataReaderMethod()
-        => GetDataReaderMethod(_providerDictionaryType);
+        => GetDataReaderMethod(ProviderDictionaryType);
 
     /// <inheritdoc />
     public override Expression CustomizeDataReaderExpression(Expression expression)
-        => KeyTypeMapping.Converter is null && ValueTypeMapping.Converter is null
+        => !HasConverters
             ? expression
             : Expression.Call(
                 ConvertFromProviderMethod.MakeGenericMethod(ProviderKeyType, ProviderValueType),
@@ -236,15 +252,36 @@ public class DuckDBMapTypeMapping<TDictionary, TKey, TValue> : DuckDBMapTypeMapp
 
         var dictionary = (TDictionary)value;
 
+        // DuckDB.NET reads a generic dictionary through MakeGenericMethod, which NativeAOT cannot run for value-type
+        // keys or values. A non-generic ordered dictionary takes the driver's IDictionary path and keeps entry order.
+        if (!RuntimeFeature.IsDynamicCodeSupported)
+        {
+            return ToNonGenericDictionary(dictionary);
+        }
+
         // Without converters DuckDB.NET takes the dictionary as it is. A dictionary type that is only generic is
         // copied, because the provider appends maps through the appender's non-generic IDictionary overload.
-        if (KeyTypeMapping.Converter is null && ValueTypeMapping.Converter is null
-            && dictionary is IDictionary providerDictionary)
+        if (!HasConverters && dictionary is IDictionary providerDictionary)
         {
             return providerDictionary;
         }
 
-        return _convertToProvider(dictionary, KeyTypeMapping.Converter, ValueTypeMapping.Converter);
+        return ConvertToProviderDelegate(dictionary, KeyTypeMapping.Converter, ValueTypeMapping.Converter);
+    }
+
+    internal OrderedDictionary ToNonGenericDictionary(TDictionary dictionary)
+    {
+        var keyConverter = KeyTypeMapping.Converter;
+        var valueConverter = ValueTypeMapping.Converter;
+        var provider = new OrderedDictionary();
+        foreach (var (key, element) in dictionary)
+        {
+            provider.Add(
+                keyConverter is null ? key : keyConverter.ConvertToProvider(key)!,
+                element is null || valueConverter is null ? element : valueConverter.ConvertToProvider(element));
+        }
+
+        return provider;
     }
 
     // Builds a typed, pre-sized provider dictionary, so appending a converted map does not go through reflection
@@ -269,7 +306,15 @@ public class DuckDBMapTypeMapping<TDictionary, TKey, TValue> : DuckDBMapTypeMapp
         return provider;
     }
 
-    private static Dictionary<TKey, TValue> ConvertFromProvider<TProviderKey, TProviderValue>(
+    /// <summary>
+    ///     This is an internal API that supports the Entity Framework Core infrastructure and not subject to
+    ///     the same compatibility standards as public APIs. It may be changed or removed without notice in
+    ///     any release.
+    /// </summary>
+    /// <remarks>
+    ///     Public because precompiled queries call it directly from generated shaper code.
+    /// </remarks>
+    public static Dictionary<TKey, TValue> ConvertFromProvider<TProviderKey, TProviderValue>(
         Dictionary<TProviderKey, TProviderValue> provider,
         RelationalTypeMapping keyMapping,
         RelationalTypeMapping valueMapping)

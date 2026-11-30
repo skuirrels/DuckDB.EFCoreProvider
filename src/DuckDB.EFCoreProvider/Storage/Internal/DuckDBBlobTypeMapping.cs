@@ -77,11 +77,19 @@ public class DuckDBBlobTypeMapping : ByteArrayTypeMapping
     public override Expression CustomizeDataReaderExpression(Expression expression)
     {
         var streamType = typeof(Stream);
-        var readStreamMethod = typeof(DuckDBBlobTypeMapping).GetMethod(nameof(ReadStream), BindingFlags.Static | BindingFlags.NonPublic)!;
+        var readStreamMethod = typeof(DuckDBBlobTypeMapping).GetMethod(nameof(ReadStream), BindingFlags.Static | BindingFlags.Public)!;
         return Expression.Call(readStreamMethod, expression);
     }
 
-    internal static byte[] ReadStream(Stream stream)
+    /// <summary>
+    ///     This is an internal API that supports the Entity Framework Core infrastructure and not subject to
+    ///     the same compatibility standards as public APIs. It may be changed or removed without notice in
+    ///     any release.
+    /// </summary>
+    /// <remarks>
+    ///     Public because precompiled queries call it directly from generated shaper code.
+    /// </remarks>
+    public static byte[] ReadStream(Stream stream)
     {
         // DuckDB.NET returns a seekable UnmanagedMemoryStream over the blob's native memory, so the length
         // is known up front: read once into an exact-size array instead of double-buffering through a

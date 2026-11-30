@@ -1,6 +1,8 @@
 ﻿using DuckDB.EFCoreProvider.Storage.Internal;
+using DuckDB.EFCoreProvider.Storage.ValueConverters;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Xunit;
 
 namespace Microsoft.EntityFrameworkCore.Scaffolding;
@@ -37,6 +39,9 @@ public partial class CompiledModelDuckDBTest
                 Assert.Equal(typeof(DateTimeOffset), Mapping(nameof(TemporalRow.Instant)).ClrType);
                 Assert.StartsWith("TIMETZ '", Mapping(nameof(TemporalRow.ClockTz)).GenerateSqlLiteral(new TimeOnly(10, 5)));
                 Assert.Equal(typeof(TimeSpan), Mapping(nameof(TemporalRow.Duration)).ClrType);
+                // Precompiled queries cast the converter to the provider's type, so the compiled model must keep it.
+                Assert.IsType<DuckDBTimeSpanToTimeOnlyValueConverter>(Mapping(nameof(TemporalRow.Duration)).Converter);
+                Assert.IsType<CharToStringConverter>(Mapping(nameof(TemporalRow.Grade)).Converter);
             },
             async context =>
             {
@@ -50,7 +55,8 @@ public partial class CompiledModelDuckDBTest
                     Instant = Instant,
                     Time = TimeOnly.FromDateTime(Clock),
                     ClockTz = new TimeOnly(10, 5),
-                    Duration = TimeSpan.FromMinutes(95)
+                    Duration = TimeSpan.FromMinutes(95),
+                    Grade = 'B'
                 };
                 context.Add(row);
                 await context.SaveChangesAsync();
@@ -72,6 +78,7 @@ public partial class CompiledModelDuckDBTest
                 Assert.Equal(TimeOnly.FromDateTime(Clock), read.Time);
                 Assert.Equal(new TimeOnly(10, 5), read.ClockTz);
                 Assert.Equal(TimeSpan.FromMinutes(95), read.Duration);
+                Assert.Equal('B', read.Grade);
             });
 
     [ConditionalFact]
@@ -156,6 +163,77 @@ public partial class CompiledModelDuckDBTest
                 Assert.Equal(1, await context.SaveChangesAsync());
             });
 
+    // Compiled LIST mappings pass their converter, comparer and JSON reader/writer as factories, so NativeAOT never
+    // instantiates them through reflection. The nullable-element case wraps the element comparer itself.
+    [ConditionalFact]
+    public virtual Task Decimal_and_list_factory_mappings()
+        => Test(
+            modelBuilder => modelBuilder.Entity<ScalarListRow>(
+                entity =>
+                {
+                    entity.Property(row => row.Id).ValueGeneratedNever();
+                    entity.Property(row => row.Price).HasPrecision(10, 2);
+                }),
+            model =>
+            {
+                var entityType = model.FindEntityType(typeof(ScalarListRow))!;
+                var amount = entityType.FindProperty(nameof(ScalarListRow.Amount))!.GetTypeMapping();
+                Assert.IsType<DuckDBDecimalTypeMapping>(amount);
+                Assert.Equal("DECIMAL(18,3)", ((RelationalTypeMapping)amount).StoreType);
+                Assert.Equal("DECIMAL(10,2)", entityType.FindProperty(nameof(ScalarListRow.Price))!.GetColumnType());
+
+                var scores = entityType.FindProperty(nameof(ScalarListRow.Scores))!;
+                Assert.Equal("INTEGER[]", scores.GetColumnType());
+                var comparer = scores.GetValueComparer();
+                var original = new List<int?> { 1, null };
+                var snapshot = (List<int?>)comparer.Snapshot(original)!;
+                Assert.NotSame(original, snapshot);
+                Assert.True(comparer.Equals(original, snapshot));
+                snapshot[1] = 2;
+                Assert.False(comparer.Equals(original, snapshot));
+                Assert.NotNull(scores.GetTypeMapping().JsonValueReaderWriter);
+            },
+            async context =>
+            {
+                context.Add(new ScalarListRow
+                {
+                    Id = 1,
+                    Amount = 12.345m,
+                    Price = 9.99m,
+                    Scores = [1, null],
+                    Labels = ["a"],
+                    Blobs = [[1, 2]]
+                });
+                await context.SaveChangesAsync();
+                context.ChangeTracker.Clear();
+
+                var read = await context.Set<ScalarListRow>().SingleAsync(r => r.Scores.Contains(null) && r.Amount > 12m);
+                Assert.Equal(12.345m, read.Amount);
+                Assert.Equal(9.99m, read.Price);
+                Assert.Equal([1, null], read.Scores);
+                Assert.Equal(["a"], read.Labels);
+                Assert.Equal([1, 2], Assert.Single(read.Blobs));
+
+                read.Scores[1] = 3;
+                read.Labels.Add("b");
+                Assert.Equal(1, await context.SaveChangesAsync());
+                context.ChangeTracker.Clear();
+
+                var updated = await context.Set<ScalarListRow>().SingleAsync();
+                Assert.Equal([1, 3], updated.Scores);
+                Assert.Equal(["a", "b"], updated.Labels);
+            });
+
+    public class ScalarListRow
+    {
+        public int Id { get; set; }
+        public decimal Amount { get; set; }
+        public decimal Price { get; set; }
+        public List<int?> Scores { get; set; } = [];
+        public List<string> Labels { get; set; } = [];
+        public List<byte[]> Blobs { get; set; } = [];
+    }
+
     public class GuidListComparer() : ValueComparer<List<Guid>>(
         (left, right) => left == null ? right == null : right != null && left.SequenceEqual(right),
         list => list.Count,
@@ -184,6 +262,7 @@ public partial class CompiledModelDuckDBTest
         public TimeOnly Time { get; set; }
         public TimeOnly ClockTz { get; set; }
         public TimeSpan Duration { get; set; }
+        public char Grade { get; set; }
     }
 
     public class StructRow

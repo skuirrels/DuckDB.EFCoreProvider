@@ -23,7 +23,7 @@ public class DuckDBTimestampTypeMapping : RelationalTypeMapping
     private static readonly MethodInfo ConvertDateTimeToDateTimeOffsetMethod
         = typeof(DuckDBTimestampTypeMapping).GetMethod(
             nameof(ConvertDateTimeToDateTimeOffset),
-            BindingFlags.NonPublic | BindingFlags.Static,
+            BindingFlags.Public | BindingFlags.Static,
             [typeof(DateTime)])!;
 
     private static readonly Dictionary<DuckDBType, string> Formats = new()
@@ -132,7 +132,15 @@ public class DuckDBTimestampTypeMapping : RelationalTypeMapping
             ? Expression.Call(ConvertDateTimeToDateTimeOffsetMethod, expression)
             : expression;
 
-    private static DateTimeOffset ConvertDateTimeToDateTimeOffset(DateTime value)
+    /// <summary>
+    ///     This is an internal API that supports the Entity Framework Core infrastructure and not subject to
+    ///     the same compatibility standards as public APIs. It may be changed or removed without notice in
+    ///     any release.
+    /// </summary>
+    /// <remarks>
+    ///     Public because precompiled queries call it directly from generated shaper code.
+    /// </remarks>
+    public static DateTimeOffset ConvertDateTimeToDateTimeOffset(DateTime value)
         => new(DateTime.SpecifyKind(value, DateTimeKind.Utc), TimeSpan.Zero);
 
     /// <inheritdoc />

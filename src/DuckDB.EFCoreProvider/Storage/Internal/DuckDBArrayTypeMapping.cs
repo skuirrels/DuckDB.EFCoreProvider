@@ -60,20 +60,67 @@ public class DuckDBArrayTypeMapping<TCollection, TConcreteCollection, TElement> 
     }
 
     public DuckDBArrayTypeMapping(string storeType, RelationalTypeMapping elementTypeMapping)
-        : this(CreateParameters(storeType, elementTypeMapping))
+        : this(CreateParameters(storeType, elementTypeMapping, factories: null))
     {
         Debug.Assert(storeType.EndsWith("[]", StringComparison.Ordinal), "DuckDBArrayTypeMapping created for a non-array store type");
     }
 
-    private static RelationalTypeMappingParameters CreateParameters(string storeType, RelationalTypeMapping elementMapping)
+    /// <summary>
+    ///     Creates the mapping with the converter, comparer and JSON reader/writer built by the given factories rather
+    ///     than by runtime generic instantiation. Compiled models use this constructor, so the generated code names
+    ///     every generic type and NativeAOT applications can construct the mapping.
+    /// </summary>
+    /// <param name="storeType">The LIST store type, such as <c>INTEGER[]</c>.</param>
+    /// <param name="elementTypeMapping">The element mapping.</param>
+    /// <param name="createConverter">
+    ///     Creates the collection converter from the element converter, or <see langword="null" /> when the mapping
+    ///     has no converter.
+    /// </param>
+    /// <param name="createComparer">
+    ///     Creates the collection comparer from the element comparer, or <see langword="null" /> when the mapping has
+    ///     no comparer. A nullable value-type element receives the comparer of its underlying type.
+    /// </param>
+    /// <param name="createJsonValueReaderWriter">
+    ///     Creates the collection JSON reader/writer from the element reader/writer, or <see langword="null" /> when the
+    ///     mapping has none.
+    /// </param>
+    public DuckDBArrayTypeMapping(
+        string storeType,
+        RelationalTypeMapping elementTypeMapping,
+        Func<ValueConverter?, ValueConverter>? createConverter,
+        Func<ValueComparer, ValueComparer>? createComparer,
+        Func<JsonValueReaderWriter, JsonValueReaderWriter>? createJsonValueReaderWriter)
+        : this(
+            CreateParameters(
+                storeType,
+                elementTypeMapping,
+                new Factories(createConverter, createComparer, createJsonValueReaderWriter)))
+    {
+        Debug.Assert(storeType.EndsWith("[]", StringComparison.Ordinal), "DuckDBArrayTypeMapping created for a non-array store type");
+    }
+
+    private sealed record Factories(
+        Func<ValueConverter?, ValueConverter>? CreateConverter,
+        Func<ValueComparer, ValueComparer>? CreateComparer,
+        Func<JsonValueReaderWriter, JsonValueReaderWriter>? CreateJsonValueReaderWriter);
+
+    private static RelationalTypeMappingParameters CreateParameters(
+        string storeType,
+        RelationalTypeMapping elementMapping,
+        Factories? factories)
     {
         ValueConverter? converter = null;
 
         var elementType = typeof(TCollection).TryGetElementType(typeof(IEnumerable<>)) ?? typeof(TCollection).GetElementType();
 
         Debug.Assert(elementType is not null, "modelElementType cannot be null");
+        Debug.Assert(elementType == typeof(TElement), "DuckDBArrayTypeMapping element type does not match TElement");
 
-        if (elementMapping.Converter is { } elementConverter)
+        if (factories is not null)
+        {
+            converter = factories.CreateConverter?.Invoke(elementMapping.Converter);
+        }
+        else if (elementMapping.Converter is { } elementConverter)
         {
             var providerElementType = elementConverter.ProviderClrType;
 
@@ -98,7 +145,7 @@ public class DuckDBArrayTypeMapping<TCollection, TConcreteCollection, TElement> 
         }
 
         var elementComparer = elementMapping is DuckDBArrayTypeMapping
-            ? CreateNestedListComparer(elementType, elementMapping.Comparer)
+            ? new DuckDBNestedListElementComparer<TElement>(elementMapping.Comparer)
             : elementMapping.Comparer;
 
 #pragma warning disable EF1001
@@ -106,6 +153,8 @@ public class DuckDBArrayTypeMapping<TCollection, TConcreteCollection, TElement> 
             // Multidimensional arrays have no element value comparer here, so change tracking compares them by
             // reference. This is a known limitation; single-dimension arrays and lists use a deep comparer.
             ? null
+            : factories is not null
+                ? factories.CreateComparer?.Invoke(elementComparer)
             : (ValueComparer?)Activator.CreateInstance(
                 elementType.IsNullableValueType() || elementMapping.Comparer.Type.IsNullableValueType()
                     ? typeof(ListOfNullableValueTypesComparer<,>)
@@ -126,6 +175,8 @@ public class DuckDBArrayTypeMapping<TCollection, TConcreteCollection, TElement> 
         var collectionJsonReaderWriter =
             elementJsonReaderWriter is null || typeof(TCollection).IsArray && typeof(TCollection).GetArrayRank() > 1
                 ? null
+                : factories is not null
+                    ? factories.CreateJsonValueReaderWriter?.Invoke(elementJsonReaderWriter)
                 : (JsonValueReaderWriter?)Activator.CreateInstance(
                     (elementType.IsNullableValueType()
                         ? typeof(JsonCollectionOfNullableStructsReaderWriter<,>)
@@ -141,11 +192,6 @@ public class DuckDBArrayTypeMapping<TCollection, TConcreteCollection, TElement> 
                 jsonValueReaderWriter: collectionJsonReaderWriter),
             storeType);
     }
-
-    private static ValueComparer CreateNestedListComparer(Type elementType, ValueComparer listComparer)
-        => (ValueComparer)Activator.CreateInstance(
-            typeof(DuckDBNestedListElementComparer<>).MakeGenericType(elementType),
-            listComparer)!;
 
     protected DuckDBArrayTypeMapping(RelationalTypeMappingParameters parameters) : base(parameters)
     {
@@ -307,9 +353,17 @@ public class DuckDBArrayTypeMapping<TCollection, TConcreteCollection, TElement> 
 
     private static readonly MethodInfo ReadBlobListMethod =
         typeof(DuckDBArrayTypeMapping<TCollection, TConcreteCollection, TElement>)
-            .GetMethod(nameof(ReadBlobList), BindingFlags.Static | BindingFlags.NonPublic)!;
+            .GetMethod(nameof(ReadBlobList), BindingFlags.Static | BindingFlags.Public)!;
 
-    private static List<byte[]?> ReadBlobList(List<Stream?> streams)
+    /// <summary>
+    ///     This is an internal API that supports the Entity Framework Core infrastructure and not subject to
+    ///     the same compatibility standards as public APIs. It may be changed or removed without notice in
+    ///     any release.
+    /// </summary>
+    /// <remarks>
+    ///     Public because precompiled queries call it directly from generated shaper code.
+    /// </remarks>
+    public static List<byte[]?> ReadBlobList(List<Stream?> streams)
     {
         var blobs = new List<byte[]?>(streams.Count);
         foreach (var stream in streams)
