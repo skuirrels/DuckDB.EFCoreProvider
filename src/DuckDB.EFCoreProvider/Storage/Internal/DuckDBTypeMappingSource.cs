@@ -338,7 +338,9 @@ public class DuckDBTypeMappingSource : RelationalTypeMappingSource
                 : Activator.CreateInstance(mappingType, storeType, elementMapping))!;
         }
         catch (Exception exception) when (!RuntimeFeature.IsDynamicCodeSupported
-            && exception is NotSupportedException or TargetInvocationException { InnerException: NotSupportedException })
+            && exception is NotSupportedException
+                or MissingMethodException
+                or TargetInvocationException { InnerException: NotSupportedException or MissingMethodException })
         {
             return new DuckDBUntypedArrayTypeMapping(storeType ?? elementMapping.StoreType + "[]", modelClrType, elementMapping);
         }

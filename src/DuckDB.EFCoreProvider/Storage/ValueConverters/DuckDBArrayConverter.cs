@@ -23,6 +23,8 @@ public class DuckDBArrayConverter<TModelCollection, TConcreteModelCollection, TP
     // generic code instead of compiling or interpreting the looping expression tree.
     private readonly Func<TModelCollection, TProviderCollection>? _copyToProvider;
     private readonly Func<TProviderCollection, TModelCollection>? _copyFromProvider;
+    private readonly Func<object?, object?>? _copyToProviderUntyped;
+    private readonly Func<object?, object?>? _copyFromProviderUntyped;
 
     public virtual ValueConverter? ElementConverter { get; }
 
@@ -69,8 +71,12 @@ public class DuckDBArrayConverter<TModelCollection, TConcreteModelCollection, TP
         {
             var convertToProvider = ElementConversion(elementConverter, toProvider: true);
             var convertFromProvider = ElementConversion(elementConverter, toProvider: false);
-            _copyToProvider = input => CopyCollection<TModelCollection, TProviderCollection, TProviderCollection>(input, convertToProvider);
-            _copyFromProvider = input => CopyCollection<TProviderCollection, TModelCollection, TConcreteModelCollection>(input, convertFromProvider);
+            var copyToProvider = _copyToProvider =
+                input => CopyCollection<TModelCollection, TProviderCollection, TProviderCollection>(input, convertToProvider);
+            var copyFromProvider = _copyFromProvider =
+                input => CopyCollection<TProviderCollection, TModelCollection, TConcreteModelCollection>(input, convertFromProvider);
+            _copyToProviderUntyped = value => value is null ? null : copyToProvider((TModelCollection)value);
+            _copyFromProviderUntyped = value => value is null ? null : copyFromProvider((TProviderCollection)value);
         }
     }
 
@@ -84,15 +90,11 @@ public class DuckDBArrayConverter<TModelCollection, TConcreteModelCollection, TP
 
     /// <inheritdoc />
     public override Func<object?, object?> ConvertToProvider
-        => _copyToProvider is { } copy
-            ? value => value is null ? null : copy((TModelCollection)value)
-            : base.ConvertToProvider;
+        => _copyToProviderUntyped ?? base.ConvertToProvider;
 
     /// <inheritdoc />
     public override Func<object?, object?> ConvertFromProvider
-        => _copyFromProvider is { } copy
-            ? value => value is null ? null : copy((TProviderCollection)value)
-            : base.ConvertFromProvider;
+        => _copyFromProviderUntyped ?? base.ConvertFromProvider;
 
     // The looping expression tree reflects over the collection types' members, which trimming removes, so without
     // dynamic code the expression is a call to the same copy the typed delegates use. The C# compiler emits that
@@ -119,7 +121,8 @@ public class DuckDBArrayConverter<TModelCollection, TConcreteModelCollection, TP
                 : value => elementConverter.ConvertFromProvider(value);
 
     // Copies element by element through the non-generic collection interfaces. Elements are boxed, which the
-    // expression-tree path avoids, but nothing here needs code generated at run time.
+    // expression-tree path avoids, but nothing here needs code generated at run time. Elements are written straight
+    // into the output; only an array built from a source of unknown length is buffered first.
     internal static TOutput CopyCollection<TInput, TOutput, TConcreteOutput>(TInput input, Func<object?, object?>? convertElement)
     {
         if (input is null)
@@ -128,21 +131,20 @@ public class DuckDBArrayConverter<TModelCollection, TConcreteModelCollection, TP
         }
 
         var source = (IEnumerable)input;
-        var elements = source is ICollection collection ? new List<object?>(collection.Count) : [];
-        foreach (var element in source)
-        {
-            elements.Add(element is null || convertElement is null ? element : convertElement(element));
-        }
-
         if (typeof(TConcreteOutput).IsArray)
         {
-            var array = Array.CreateInstanceFromArrayType(typeof(TConcreteOutput), elements.Count);
-            for (var i = 0; i < elements.Count; i++)
+            if (source is ICollection collection)
             {
-                array.SetValue(elements[i], i);
+                return (TOutput)(object)ToArray(collection, convertElement);
             }
 
-            return (TOutput)(object)array;
+            var buffer = new List<object?>();
+            foreach (var element in source)
+            {
+                buffer.Add(Convert(element, convertElement));
+            }
+
+            return (TOutput)(object)ToArray(buffer, convertElement: null);
         }
 
         // Activator.CreateInstance<T>() is resolved when this generic method is compiled, so it needs no reflection
@@ -164,12 +166,27 @@ public class DuckDBArrayConverter<TModelCollection, TConcreteModelCollection, TP
                 + "Use an array or a list type with a public parameterless constructor when publishing with NativeAOT.");
         }
 
-        foreach (var element in elements)
+        foreach (var element in source)
         {
-            list.Add(element);
+            list.Add(Convert(element, convertElement));
         }
 
         return (TOutput)output;
+
+        static object? Convert(object? element, Func<object?, object?>? convertElement)
+            => element is null || convertElement is null ? element : convertElement(element);
+
+        static Array ToArray(ICollection elements, Func<object?, object?>? convertElement)
+        {
+            var array = Array.CreateInstanceFromArrayType(typeof(TConcreteOutput), elements.Count);
+            var index = 0;
+            foreach (var element in elements)
+            {
+                array.SetValue(Convert(element, convertElement), index++);
+            }
+
+            return array;
+        }
     }
 
     private static Expression<Func<TInput, TOutput>> ArrayConversionExpression<TInput, TOutput, TConcreteOutput>(LambdaExpression? elementConversionExpression)

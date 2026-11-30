@@ -14,6 +14,8 @@ internal static class DesignTimeWorkflow
     public static readonly string EFCoreVersion = BuildMetadata("EFCoreVersion");
     public static readonly string TargetFramework = BuildMetadata("TestTargetFramework");
 
+    private static readonly TimeSpan ProcessTimeout = TimeSpan.FromMinutes(20);
+
     private const string ToolRestoreHint = "Run 'scripts/restore-tools.sh' from the repository root before running this test.";
 
     private static string BuildMetadata(string key)
@@ -164,9 +166,20 @@ internal static class DesignTimeWorkflow
         process.Start();
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        process.WaitForExit();
+
+        // A hung build, NativeAOT compile or consumer would otherwise block the whole test run.
+        var exited = process.WaitForExit(ProcessTimeout);
+        if (!exited)
+        {
+            process.Kill(entireProcessTree: true);
+            process.WaitForExit();
+        }
+
         var text = output.GetAwaiter().GetResult() + Environment.NewLine + error.GetAwaiter().GetResult();
 
+        Assert.True(
+            exited,
+            $"{fileName} {string.Join(" ", arguments)} did not exit within {ProcessTimeout}.{Environment.NewLine}{text}");
         Assert.True(
             process.ExitCode == 0,
             $"{fileName} {string.Join(" ", arguments)} failed with exit code {process.ExitCode}.{Environment.NewLine}{text}"

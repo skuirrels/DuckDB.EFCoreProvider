@@ -19,8 +19,11 @@ namespace DuckDB.EFCoreProvider.Storage.Internal;
 /// </remarks>
 internal sealed class DuckDBUntypedArrayTypeMapping : DuckDBArrayTypeMapping
 {
+    // The element type of the array bound as the parameter, resolved once because it is the same for every value.
+    private readonly Type _providerElementType;
+
     public DuckDBUntypedArrayTypeMapping(string storeType, Type clrType, RelationalTypeMapping elementTypeMapping)
-        : base(
+        : this(
             new RelationalTypeMappingParameters(
                 new CoreTypeMappingParameters(clrType, elementMapping: elementTypeMapping),
                 storeType))
@@ -30,6 +33,10 @@ internal sealed class DuckDBUntypedArrayTypeMapping : DuckDBArrayTypeMapping
     private DuckDBUntypedArrayTypeMapping(RelationalTypeMappingParameters parameters)
         : base(parameters)
     {
+        var modelElementType = ClrType.TryGetElementType(typeof(IEnumerable<>)) ?? ClrType.GetElementType() ?? typeof(object);
+        _providerElementType = ElementTypeMapping.Converter is { } converter
+            ? modelElementType.IsNullableValueType() ? converter.ProviderClrType.MakeNullable() : converter.ProviderClrType
+            : modelElementType;
     }
 
     /// <inheritdoc />
@@ -80,16 +87,20 @@ internal sealed class DuckDBUntypedArrayTypeMapping : DuckDBArrayTypeMapping
     private Array ToProviderArray(IEnumerable value)
     {
         var converter = ElementTypeMapping.Converter;
-        var modelElementType = ClrType.TryGetElementType(typeof(IEnumerable<>)) ?? ClrType.GetElementType() ?? typeof(object);
-        var providerElementType = converter is null
-            ? modelElementType
-            : modelElementType.IsNullableValueType()
-                ? converter.ProviderClrType.MakeNullable()
-                : converter.ProviderClrType;
-
-        if (converter is null && value is Array { Rank: 1 } array && array.GetType().GetElementType() == providerElementType)
+        if (converter is null)
         {
-            return array;
+            if (value is Array { Rank: 1 } array && array.GetType().GetElementType() == _providerElementType)
+            {
+                return array;
+            }
+
+            // List<T> and other non-generic collections of the element type copy straight into a typed array.
+            if (value is ICollection collection)
+            {
+                var copy = Array.CreateInstance(_providerElementType, collection.Count);
+                collection.CopyTo(copy, 0);
+                return copy;
+            }
         }
 
         var elements = new List<object?>();
@@ -98,7 +109,7 @@ internal sealed class DuckDBUntypedArrayTypeMapping : DuckDBArrayTypeMapping
             elements.Add(element is null || converter is null ? element : converter.ConvertToProvider(element));
         }
 
-        var providerArray = Array.CreateInstance(providerElementType, elements.Count);
+        var providerArray = Array.CreateInstance(_providerElementType, elements.Count);
         for (var i = 0; i < elements.Count; i++)
         {
             providerArray.SetValue(elements[i], i);

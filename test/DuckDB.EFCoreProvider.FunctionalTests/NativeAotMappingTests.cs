@@ -69,6 +69,13 @@ public sealed class NativeAotMappingTests : DuckDBTestBase
             [1, null],
             DuckDBArrayConverter<int[], int[], List<int>>.CopyCollection<List<int?>, int?[], int?[]>([1, null], null));
         Assert.Null(DuckDBArrayConverter<int[], int[], List<int>>.CopyCollection<int[]?, List<int>?, List<int>>(null, null));
+
+        // HashSet<T> is not a non-generic ICollection, so its elements are buffered before the array is sized.
+        Assert.Equal(
+            [3],
+            DuckDBArrayConverter<int[], int[], List<int>>.CopyCollection<HashSet<int>, int[], int[]>(
+                [1],
+                value => (int)value! * 3));
     }
 
     [Fact]

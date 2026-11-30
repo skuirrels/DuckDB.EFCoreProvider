@@ -273,7 +273,7 @@ public class DuckDBMapTypeMapping<TDictionary, TKey, TValue> : DuckDBMapTypeMapp
     {
         var keyConverter = KeyTypeMapping.Converter;
         var valueConverter = ValueTypeMapping.Converter;
-        var provider = new OrderedDictionary();
+        var provider = dictionary.TryGetNonEnumeratedCount(out var count) ? new OrderedDictionary(count) : new OrderedDictionary();
         foreach (var (key, element) in dictionary)
         {
             provider.Add(
