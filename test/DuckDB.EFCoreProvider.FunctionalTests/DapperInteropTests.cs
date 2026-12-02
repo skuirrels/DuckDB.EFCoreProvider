@@ -1,6 +1,7 @@
 using Dapper;
 using DuckDB.EFCoreProvider.Extensions;
 using DuckDB.NET.Data;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using System.Data;
 using Xunit;
@@ -17,13 +18,21 @@ public sealed class DapperInteropTests : DuckDBTestBase
     [ConditionalFact]
     public async Task Native_profile_runs_Dapper_queries_and_commands_on_an_EF_opened_connection()
     {
+        // A temporary macro lives only on the connection that created it, so it shows whether this connection ran
+        // ConfigureConnection without depending on engine-wide settings.
         await using var context = new DapperContext(FileOptions<DapperContext>(options => options.ConfigureConnection(connection =>
         {
             using var command = connection.CreateCommand();
-            command.CommandText = "SET threads = 2";
+            command.CommandText = "CREATE TEMP MACRO configured_marker() AS 42";
             command.ExecuteNonQuery();
         })));
         await context.Database.EnsureCreatedAsync();
+
+        // Dapper opening the closed connection itself bypasses EF, so ConfigureConnection does not run.
+        await Assert.ThrowsAsync<DuckDBException>(
+            () => context.Database.GetDbConnection().ExecuteScalarAsync<int>("SELECT configured_marker()"));
+        Assert.Equal(ConnectionState.Closed, context.Database.GetDbConnection().State);
+
         context.Items.AddRange(
             new DapperItem { Id = 1, Name = "alpha", Quantity = 3, Price = 1.25m },
             new DapperItem { Id = 2, Name = "beta", Quantity = 7, Price = 2.50m });
@@ -34,7 +43,7 @@ public sealed class DapperInteropTests : DuckDBTestBase
         {
             var connection = context.Database.GetDbConnection();
 
-            Assert.Equal(2L, await connection.ExecuteScalarAsync<long>("SELECT current_setting('threads')"));
+            Assert.Equal(42, await connection.ExecuteScalarAsync<int>("SELECT configured_marker()"));
 
             var rows = (await connection.QueryAsync<DapperItemRow>(
                     "SELECT id AS Id, name AS Name, quantity AS Quantity, price AS Price FROM items WHERE quantity >= $minimum ORDER BY id",
@@ -156,31 +165,62 @@ public sealed class DapperInteropTests : DuckDBTestBase
 
             await using (var context = new DapperContext(options))
             {
-                var connection = context.Database.GetDbConnection();
-                Assert.Equal(ConnectionState.Closed, connection.State);
-
-                // Dapper opens a closed connection directly, bypassing EF, so the DuckLake catalogue is never
-                // attached and the query runs against the empty in-memory host database.
-                var exception = await Assert.ThrowsAsync<DuckDBException>(() => connection.QueryAsync<DapperItemRow>(
-                    "SELECT id AS Id, name AS Name, quantity AS Quantity, price AS Price FROM items"));
-                Assert.Contains("Table with name items does not exist", exception.Message);
-                Assert.Equal(ConnectionState.Closed, connection.State);
-
-                await context.Database.OpenConnectionAsync();
-                try
-                {
-                    Assert.Empty(await connection.QueryAsync<DapperItemRow>(
-                        "SELECT id AS Id, name AS Name, quantity AS Quantity, price AS Price FROM items"));
-                }
-                finally
-                {
-                    await context.Database.CloseConnectionAsync();
-                }
+                Assert.Equal("analytics", await AssertDapperOpenSkipsAttachedCatalogAsync(context));
             }
         }
         finally
         {
             DeleteDirectory(root);
+        }
+    }
+
+    [ConditionalFact]
+    public async Task Encrypted_profile_Dapper_opening_the_connection_itself_skips_catalog_attachment()
+    {
+        var options = new DbContextOptionsBuilder<DapperContext>()
+            .UseEncryptedDuckDB(DbPath, () => "dapper interop test key")
+            .ConfigureWarnings(warnings => warnings.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+            .Options;
+
+        await using (var context = new DapperContext(options))
+        {
+            await context.Database.EnsureCreatedAsync();
+        }
+
+        await using (var context = new DapperContext(options))
+        {
+            await AssertDapperOpenSkipsAttachedCatalogAsync(context);
+        }
+    }
+
+    /// <summary>
+    ///     Shows that Dapper opening the closed connection itself reaches the in-memory host database rather than the
+    ///     attached catalogue, and that an EF-opened connection reaches the catalogue. Returns the catalogue name.
+    /// </summary>
+    private static async Task<string> AssertDapperOpenSkipsAttachedCatalogAsync(DapperContext context)
+    {
+        const string query = "SELECT id AS Id, name AS Name, quantity AS Quantity, price AS Price FROM items";
+        var connection = context.Database.GetDbConnection();
+        Assert.Equal(ConnectionState.Closed, connection.State);
+
+        // Dapper opens and closes a closed connection itself, bypassing EF, so the catalogue is never attached.
+        var hostDatabase = await connection.ExecuteScalarAsync<string>("SELECT current_database()");
+        Assert.Equal(ConnectionState.Closed, connection.State);
+        await Assert.ThrowsAsync<DuckDBException>(() => connection.QueryAsync<DapperItemRow>(query));
+        Assert.Equal(ConnectionState.Closed, connection.State);
+
+        await context.Database.OpenConnectionAsync();
+        try
+        {
+            var attachedDatabase = await connection.ExecuteScalarAsync<string>("SELECT current_database()");
+            Assert.NotNull(attachedDatabase);
+            Assert.NotEqual(hostDatabase, attachedDatabase);
+            Assert.Empty(await connection.QueryAsync<DapperItemRow>(query));
+            return attachedDatabase;
+        }
+        finally
+        {
+            await context.Database.CloseConnectionAsync();
         }
     }
 

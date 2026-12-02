@@ -384,8 +384,8 @@ finally
   mappings for unmapped result types.
 - Dapper relies on runtime code generation and is not suitable for NativeAOT publishing.
 
-The pattern is covered on the native and DuckLake profiles. It has not been tested on the experimental Quack
-profile.
+The pattern is tested on the native and DuckLake profiles, and the skipped set-up on the native, DuckLake and
+encrypted profiles. It has not been tested on the experimental Quack profile.
 
 ### Export a query to Parquet
 
