@@ -1,8 +1,8 @@
 using Dapper;
 using DuckDB.EFCoreProvider.Extensions;
 using DuckDB.NET.Data;
-using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.DependencyInjection;
 using System.Data;
 using Xunit;
 
@@ -15,6 +15,12 @@ namespace Microsoft.EntityFrameworkCore;
 /// </summary>
 public sealed class DapperInteropTests : DuckDBTestBase
 {
+    // EF caps the internal service providers it builds per process. The encrypted test brings its own, as
+    // EncryptedDatabaseTests does, so it does not take a cached slot that later tests need.
+    private static readonly IServiceProvider EncryptedServiceProvider = new ServiceCollection()
+        .AddEntityFrameworkDuckDB()
+        .BuildServiceProvider();
+
     [ConditionalFact]
     public async Task Native_profile_runs_Dapper_queries_and_commands_on_an_EF_opened_connection()
     {
@@ -178,8 +184,8 @@ public sealed class DapperInteropTests : DuckDBTestBase
     public async Task Encrypted_profile_Dapper_opening_the_connection_itself_skips_catalog_attachment()
     {
         var options = new DbContextOptionsBuilder<DapperContext>()
+            .UseInternalServiceProvider(EncryptedServiceProvider)
             .UseEncryptedDuckDB(DbPath, () => "dapper interop test key")
-            .ConfigureWarnings(warnings => warnings.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
             .Options;
 
         await using (var context = new DapperContext(options))
