@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Version>1.36.0</Version>
+    <Version>1.36.1</Version>
     <PackageVersion>$(Version)</PackageVersion>
     <PackageId>DuckDB.EFCoreProvider</PackageId>
     <PackageId Condition="'$(DuckDBIsEF11)' == 'true'">DuckDB.EFCoreProvider.EF11</PackageId>
@@ -24,9 +24,12 @@
     <NoWarn>$(NoWarn);EF1001;EF9100;CS1591</NoWarn>
     <IsPackable>true</IsPackable>
     <!-- Compare the packed public API against the last published release (see Directory.Build.props). -->
-    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' != 'true'">1.35.0</PackageValidationBaselineVersion>
-    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' == 'true'">1.35.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' != 'true'">1.36.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' == 'true'">1.36.0</PackageValidationBaselineVersion>
     <PackageReleaseNotes>
+1.36.1 (EF10 and EF11)
+- Documentation only, no code changes: the README now explains running Dapper or ADO.NET on the context's connection. Open it with Database.OpenConnectionAsync() first, because a connection Dapper opens itself skips extension loading, ConfigureConnection, and DuckLake or encrypted catalogue attachment, so its queries reach the empty host database.
+
 1.36.0 (EF10 and EF11)
 - NativeAOT: applications using a compiled model and precompiled queries now run on native DuckDB and DuckLake. dbcontext optimize no longer rejects DECIMAL columns, precompiled queries reading DateTimeOffset, TIMETZ, BLOB, BLOB[], MAP or STRUCT key values compile, and LIST properties, local-list Contains, MAP writes and TimeSpan and char reads work at run time. Reading value-type LIST and MAP columns under NativeAOT still needs a DuckDB.NET change; see the README.
 - DuckDBDecimalTypeMapping.Default is now a static property rather than a field, as compiled models require.

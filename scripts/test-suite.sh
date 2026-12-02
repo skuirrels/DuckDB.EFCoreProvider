@@ -96,6 +96,7 @@ compatibility_patterns=(
     BulkInsert
     Upsert
     AdoNetSubstitution
+    DapperInterop
     FileSource
     Spatial
     ValueTranslationRegression

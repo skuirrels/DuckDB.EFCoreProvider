@@ -350,6 +350,43 @@ This API is a streaming result-set path. DuckDB.NET currently reports `DbDataRea
 provider does not infer DML counts by parsing SQL or inspecting result columns. Use `ExecuteSqlRawAsync` for known
 `INSERT`, `UPDATE`, or `DELETE` commands when the affected-row count is required.
 
+### Use Dapper or ADO.NET on the context's connection
+
+For hand-written SQL that maps to your own DTOs, or hot paths where you want to skip EF's change tracking and
+materialisation, run Dapper (or plain ADO.NET) on `context.Database.GetDbConnection()`. Let EF open the connection
+first:
+
+```csharp
+await context.Database.OpenConnectionAsync(cancellationToken);
+try
+{
+    var connection = context.Database.GetDbConnection();
+    var rows = await connection.QueryAsync<EventRow>(
+        "SELECT id AS Id, category AS Category FROM events WHERE ts < $cutoff",
+        new { cutoff });
+}
+finally
+{
+    await context.Database.CloseConnectionAsync();
+}
+```
+
+- **Open through EF.** The provider loads extensions, attaches DuckLake and encrypted catalogues, applies settings
+  such as the memory limit, and runs `ConfigureConnection` only when EF opens the connection. Dapper opens a closed
+  connection itself and skips all of that, so on the DuckLake and encrypted profiles its queries run against the
+  empty in-memory host database and fail with errors such as "Table with name ... does not exist".
+- **Parameters** use DuckDB's `$name` syntax, with names matching the Dapper argument's members.
+- **Transactions** are shared by passing `transaction.GetDbTransaction()` from `BeginTransactionAsync` to Dapper.
+  EF and Dapper then commit or roll back together.
+- **Mapping** is Dapper's, not EF's: value converters, enum-to-string, JSON, owned and STRUCT mappings do not apply.
+  Columns arrive as the CLR types DuckDB.NET returns (see the [type-mapping contract](docs/TYPE-MAPPINGS.md)), and
+  you alias them to your DTO's property names. Use EF's `Database.SqlQuery<T>` instead when you want EF's type
+  mappings for unmapped result types.
+- Dapper relies on runtime code generation and is not suitable for NativeAOT publishing.
+
+The pattern is tested on the native and DuckLake profiles, and the skipped set-up on the native, DuckLake and
+encrypted profiles. It has not been tested on the experimental Quack profile.
+
 ### Export a query to Parquet
 
 ```csharp

@@ -46,6 +46,28 @@ public class MappingQueryDuckDBTest : MappingQueryTestBase<MappingQueryDuckDBTes
         protected override string? DatabaseSchema { get; } = null;
 #endif
 
+        // This fixture shares the "northwind" store with the Northwind query fixtures, and a shared store is set up
+        // only once per test run. Set it up with the real Northwind schema and data first; otherwise, when this
+        // fixture runs first, its partial mapped schema becomes the store and every Northwind query test fails.
+#if NET11_0_OR_GREATER
+        public override async ValueTask InitializeAsync()
+#else
+        public override async Task InitializeAsync()
+#endif
+        {
+            var northwind = new NorthwindQueryDuckDBFixture<NoopModelCustomizer>();
+            try
+            {
+                await northwind.InitializeAsync();
+            }
+            finally
+            {
+                await northwind.DisposeAsync();
+            }
+
+            await base.InitializeAsync();
+        }
+
         protected override void OnModelCreating(ModelBuilder modelBuilder, DbContext context)
         {
             base.OnModelCreating(modelBuilder, context);
