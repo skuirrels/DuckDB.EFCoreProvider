@@ -2,6 +2,14 @@
 
 All notable changes to `DuckDB.EFCoreProvider` are documented here. The package follows [semantic versioning](VERSIONING.md); the same notes ship in the NuGet package's release notes.
 
+## 1.36.1
+
+- Documentation only, no code changes: the README now explains running Dapper or ADO.NET on the context's
+  connection. Open it with `Database.OpenConnectionAsync()` first, because a connection that Dapper opens itself
+  skips extension loading, `ConfigureConnection`, and DuckLake or encrypted catalogue attachment, so its queries
+  reach the empty host database. New tests cover Dapper queries, commands and shared transactions on native
+  DuckDB and DuckLake.
+
 ## 1.36.0
 
 - NativeAOT: applications published with `PublishAot`, using a compiled model and precompiled queries, now run on
