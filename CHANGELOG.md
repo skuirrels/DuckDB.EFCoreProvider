@@ -2,6 +2,12 @@
 
 All notable changes to `DuckDB.EFCoreProvider` are documented here. The package follows [semantic versioning](VERSIONING.md); the same notes ship in the NuGet package's release notes.
 
+## Unreleased
+
+- Build against EF Core 10.0.16 and 11.0.1, and require them as the minimum: EF10 packages now depend on
+  `[10.0.16, 10.1.0)` and EF11 packages on `[11.0.1, 11.1.0)`. The `dotnet-ef` tool manifests move to the same
+  versions.
+
 ## 1.36.1
 
 - Documentation only, no code changes: the README now explains running Dapper or ADO.NET on the context's
