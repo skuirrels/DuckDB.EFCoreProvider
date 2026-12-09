@@ -72,6 +72,7 @@ public class DuckDBQueryTranslationPostprocessor : RelationalQueryTranslationPos
     {
         var result = base.Process(query);
 
+        result = DuckDBSplitQueryPagedSubqueryOrderingPostprocessor.Instance.Process(result);
         result = new DuckDBTierPartitionPruningExpressionVisitor(
                 QueryCompilationContext.Model,
                 RelationalDependencies.SqlExpressionFactory,
