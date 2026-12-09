@@ -1,6 +1,6 @@
 # DuckDB 2.0 readiness analysis
 
-Date: 15 October 2026
+Date: 15 October 2026 (DuckDB 2.0.1 status added 9 December 2026)
 
 Scope: what DuckDB 2.0 "Cyanoptera" changes for DuckDB.EFCoreProvider, measured against the
 current baseline (EF Core 10.0.x, Skuirrels DuckDB.NET 1.5.6, native DuckDB 1.5.6, DuckLake 1.0).
@@ -106,6 +106,7 @@ workload. **Medium** is a capability gap or a stale limitation. **Low** is hygie
 | S8 | Unordered `LIMIT 1` correlated subqueries return a different row than 1.5.6 | Three Northwind tests assert insertion order for `First()` without `OrderBy`; the SQL has no `ORDER BY`, so either result is valid | Low |
 | S9 | Reserved-identifier set grew: 19 new keywords and 228 new function names (`tuple`, `map`, `struct`, `columns`, `generated` and others) | `DuckDBIdentifierMetadata` was generated from 1.5.5. New `column_name` keywords used as unquoted identifiers could fail to parse | Low |
 | S10 | `PRAGMA name=value` warns; `preserve_identifier_case` is now an enum; settings renamed under `debug_` | The provider issues only `SET threads`, `memory_limit`, `checkpoint_threshold`, `file_search_path` and `temp_file_encryption`, all still valid | Low |
+| S11 | DuckDB 2.0.1 chooses different rows for an unordered `LIMIT` inside a repeated lateral subquery | The provider renders a split-query lateral `Take` ordered only by the outer key, so the two split queries can disagree and the included collection comes back empty. Found on 9 December 2026; see the 2.0.1 status section | **High** |
 
 ### Provider: migrations and scaffolding
 
@@ -195,6 +196,86 @@ Verification on 15 October 2026 (net10.0, EF Core 10 line, identical build outpu
 All 218 failures on 2.0 are environmental: 155 `spatial`, 40 `ducklake` (both HTTP 404 for the local build), 22
 encrypted writes that need httpfs/OpenSSL, and the single copied-output harness artefact. No migration, scaffolding
 or Northwind failures remain. The `DuckLakeVersion` end-to-end path and the EF11 package line are not verified.
+
+## DuckDB 2.0.1 status (9 December 2026)
+
+### Releases and driver
+
+| Item | State on 9 December 2026 |
+|---|---|
+| DuckDB | `v2.0.0` released 21 October 2026; `v2.0.1` (`8d78114e90`) released 20 November 2026, a bug-fix release |
+| Skuirrels DuckDB.NET | `2.0.0` (21 October) bundles DuckDB 2.0.0; `1.5.7` (16 November) bundles 1.5.6. There is no 2.0.1 package |
+| Upstream DuckDB.NET | `2.0.1-preview.1` only |
+
+The provider cannot move to the Skuirrels 2.0.0 package. That package was cut before 1.5.7, so it lacks the MAP
+appender and MAP parameter APIs the provider has used since 1.33.0, and `DuckDBAppenderRowWriter` fails to compile
+against it (`CS0311` on `AppendValue`). This branch therefore stays on `Skuirrels.DuckDB.NET.Data.Full` 1.5.7 until
+the fork publishes a 2.0.x package that bundles DuckDB 2.0.1 and carries the 1.5.7 changes.
+
+### Verification on DuckDB 2.0.1
+
+The branch was rebased onto `main` (v1.36.1) and tested with the official `v2.0.1` `libduckdb.dylib` (macOS arm64)
+swapped into a copy of the net10.0 test output, under the 1.5.7 managed driver. Official binaries download matching
+`spatial`, `ducklake` and `httpfs` builds, so the environmental failures recorded for the October local build no
+longer apply.
+
+| Run | Passed | Failed | Skipped |
+|---|---:|---:|---:|
+| Production gate (`scripts/test-suite.sh all`), packaged 1.5.6 engine, net10.0 | 798 | 0 | 464 |
+| Production gate (`scripts/test-suite.sh all`), packaged 1.5.6 engine, net11.0 | 842 | 0 | 460 |
+| Production gate filter, native 2.0.1, net10.0 | 795 | 3 | 464 |
+| Full project, native 2.0.1, net10.0 | 22,150 | 5 | 4,141 |
+
+The three gate failures are the copied-output harness artefact (`NativeAotWorkflowTests` twice and
+`StructDesignTimeWorkflowTests`): `DesignTimeWorkflow.FindProviderProject()` cannot find the provider project from a
+copied output folder, the same check that failed from a copy in October. All three pass in the normal gate run.
+
+The full project adds the same three plus two real failures, both variants of
+`NorthwindSplitIncludeNoTrackingQueryDuckDBTest.Include_collection_with_cross_apply_with_filter`. They fail on every
+run with 2.0.1 and pass with 1.5.6: the included `Orders` collection comes back empty (expected 7, actual 0). The cause
+is in the provider's SQL, not the engine. The lateral subquery is rendered as `ORDER BY c."CustomerID" LIMIT 5`, which
+is constant within each customer, so the five orders chosen are unspecified. The split query runs that subquery twice,
+DuckDB 2.0.1 can choose different rows each time, and EF then finds no matching children. EF's SQL Server baseline
+orders the same subquery by `[c].[CustomerID], [o].[OrderID]`, which is deterministic. The tracking variants are
+already skipped. This is a latent wrong-results risk on 1.5 as well, and needs a provider fix (S11).
+
+### Per-statement performance
+
+DuckDB 2.0 costs about twice as much per statement as 1.5.6 ([#27574](https://github.com/duckdb/duckdb/issues/27574),
+[#25301](https://github.com/duckdb/duckdb/issues/25301), [#27634](https://github.com/duckdb/duckdb/issues/27634)).
+**DuckDB 2.0.1 does not fix it.** The fix for `EXECUTE` of a reused prepared plan,
+[#27506](https://github.com/duckdb/duckdb/pull/27506), merged to `main` (2.1 development) and is not in `v2.0.1`;
+[#24696](https://github.com/duckdb/duckdb/pull/24696) was already in 2.0.0. The 2.0.1 release notes contain no
+per-statement or parser fix; their performance items are COPY batch sizing, freeing buffers after partial-block copies,
+multi-file statistics lookup and greedy join ordering.
+
+Official CLI binaries, Apple M4 Pro, in-memory database, `threads = 1`, 20,000 statements, mean of three runs,
+microseconds per statement:
+
+| Statement | 1.5.6 | 2.0.0 | 2.0.1 | 2.0.1 ÷ 1.5.6 |
+|---|---:|---:|---:|---:|
+| `SELECT i::BIGINT + 2::BIGINT + 3::BIGINT` | 50.9 | 82.4 | 83.1 | 1.63× |
+| `EXECUTE p(i)` of a prepared `SELECT` | 47.7 | 84.8 | 81.6 | 1.71× |
+| `SELECT 1` | 23.1 | 43.7 | 43.2 | 1.87× |
+| `INSERT INTO t VALUES (...)`, primary key | 83.0 | 126.0 | 119.3 | 1.44× |
+| `EXECUTE` of a prepared `INSERT`, primary key | 84.7 | 140.9 | 140.9 | 1.66× |
+| `UPDATE t SET v = ... WHERE id = ...`, unique index | 60.0 | 101.6 | 94.6 | 1.58× |
+
+Provider benchmarks, same build with only `libduckdb.dylib` swapped, BenchmarkDotNet `ShortRun` in process (three
+iterations, so the confidence intervals are wide and the figures are indicative):
+
+| Benchmark | 1.5.6 | 2.0.1 | 2.0.1 ÷ 1.5.6 |
+|---|---:|---:|---:|
+| `WriteBenchmarks.SaveChanges`, 10,000 rows | 993 ms | 1,698 ms | 1.71× |
+| `WriteBenchmarks.SaveChanges`, 100,000 rows | 9,610 ms | 16,950 ms | 1.76× |
+| `WriteBenchmarks.BulkInsert`, 100,000 rows | 42.0 ms | 44.8 ms | 1.07× |
+| `ReferencedPrincipalUpdateBenchmarks`, 25 tracked updates | 5.3 to 5.6 ms | 9.8 to 11.1 ms | about 2× |
+| `ReadBenchmarks.ReadAll_NoTracking`, 10,000 rows | 6.8 ms | 10.8 ms | 1.59× |
+| `ReadBenchmarks.ReadAll_NoTracking`, 100,000 rows | 30.1 ms | 34.5 ms | 1.14× |
+
+Per-statement work (`SaveChanges`, single-row updates and small queries) is about 1.6 to 2 times slower on 2.0.1. The
+appender path and large reads are close to 1.5.6. `EnableBulkInsertBatching()`, `EnableBulkUpdateBatching()`,
+`EnableBulkDeleteBatching()` and `BulkInsert`/`Upsert` reduce the number of statements and so limit the regression.
 
 ## Recommended plan
 
