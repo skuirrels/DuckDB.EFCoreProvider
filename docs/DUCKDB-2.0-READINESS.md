@@ -106,7 +106,7 @@ workload. **Medium** is a capability gap or a stale limitation. **Low** is hygie
 | S8 | Unordered `LIMIT 1` correlated subqueries return a different row than 1.5.6 | Three Northwind tests assert insertion order for `First()` without `OrderBy`; the SQL has no `ORDER BY`, so either result is valid | Low |
 | S9 | Reserved-identifier set grew: 19 new keywords and 228 new function names (`tuple`, `map`, `struct`, `columns`, `generated` and others) | `DuckDBIdentifierMetadata` was generated from 1.5.5. New `column_name` keywords used as unquoted identifiers could fail to parse | Low |
 | S10 | `PRAGMA name=value` warns; `preserve_identifier_case` is now an enum; settings renamed under `debug_` | The provider issues only `SET threads`, `memory_limit`, `checkpoint_threshold`, `file_search_path` and `temp_file_encryption`, all still valid | Low |
-| S11 | DuckDB 2.0.1 chooses different rows for an unordered `LIMIT` inside a repeated lateral subquery | The provider renders a split-query lateral `Take` ordered only by the outer key, so the two split queries can disagree and the included collection comes back empty. Found on 9 December 2026; see the 2.0.1 status section | **High** |
+| S11 | DuckDB 2.0.1 chooses different rows for an unordered `LIMIT` inside a repeated lateral subquery | The provider renders a split-query lateral `Take` ordered only by the outer key, so the two split queries can disagree and the included collection comes back empty. Found on 9 December 2026; EF Core's dotnet/efcore#39206, worked around in #118 | **High** |
 
 ### Provider: migrations and scaffolding
 
@@ -233,11 +233,13 @@ copied output folder, the same check that failed from a copy in October. All thr
 The full project adds the same three plus two real failures, both variants of
 `NorthwindSplitIncludeNoTrackingQueryDuckDBTest.Include_collection_with_cross_apply_with_filter`. They fail on every
 run with 2.0.1 and pass with 1.5.6: the included `Orders` collection comes back empty (expected 7, actual 0). The cause
-is in the provider's SQL, not the engine. The lateral subquery is rendered as `ORDER BY c."CustomerID" LIMIT 5`, which
+is in the generated SQL, not the engine. The lateral subquery is rendered as `ORDER BY c."CustomerID" LIMIT 5`, which
 is constant within each customer, so the five orders chosen are unspecified. The split query runs that subquery twice,
 DuckDB 2.0.1 can choose different rows each time, and EF then finds no matching children. EF's SQL Server baseline
 orders the same subquery by `[c].[CustomerID], [o].[OrderID]`, which is deterministic. The tracking variants are
-already skipped. This is a latent wrong-results risk on 1.5 as well, and needs a provider fix (S11).
+already skipped. This is a latent wrong-results risk on 1.5 as well. It is EF Core's dotnet/efcore#39206, fixed on
+EF's `release/10.0` but not in 10.0.16 or 11.0.1; the provider works around it in
+[#118](https://github.com/skuirrels/DuckDB.EFCoreProvider/pull/118) (S11).
 
 ### Per-statement performance
 
