@@ -2,6 +2,17 @@
 
 All notable changes to `DuckDB.EFCoreProvider` are documented here. The package follows [semantic versioning](VERSIONING.md); the same notes ship in the NuGet package's release notes.
 
+## Unreleased
+
+- Fix split queries whose `Skip`/`Take` page sits in a joined subquery returning empty or incomplete collections,
+  with no error. EF Core 10.0.16 and 11.0.1 add the key ordering that makes each split command choose the same rows
+  only to the outer query, so a subquery ordered by a non-unique column, such as `OrderBy(p => p.Name).Take(10)`
+  followed by a reference navigation, or a lateral `Take` after `SelectMany`, could choose different rows in each
+  command (dotnet/efcore#39206). The provider now copies that ordering into the paged subquery, as EF's own fix on
+  `release/10.0` does, so the change has no effect once EF ships it. Single queries are unchanged. DuckDB 2.0.1
+  exposed the problem, but DuckDB 1.5 gave no ordering guarantee either. Four split-include tests that were
+  skipped now run.
+
 ## 1.36.1
 
 - Documentation only, no code changes: the README now explains running Dapper or ADO.NET on the context's
