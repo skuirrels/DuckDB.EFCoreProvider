@@ -1395,7 +1395,7 @@ DuckDB: a delete that overlaps an update wins. See the
 
 ## Compatibility
 
-The shared source builds for EF Core 10.0.10 on `net10.0` and EF Core 11.0.0 on `net11.0`. Both package families are stable releases. The existing package names retain EF10 on both .NET 10 and .NET 11; opt into EF11 with `DuckDB.EFCoreProvider.EF11` (and `DuckDB.EFCoreProvider.EF11.NTS` for spatial support). See [shared development and package selection](docs/EF10-EF11-SUPPORT.md). DuckDB is an embedded analytical database, so some relational features differ from server databases. Unsupported DuckDB features should fail clearly or be documented as provider limitations.
+The shared source builds for EF Core 10.0.16 on `net10.0` and EF Core 11.0.1 on `net11.0`. Both package families are stable releases. The existing package names retain EF10 on both .NET 10 and .NET 11; opt into EF11 with `DuckDB.EFCoreProvider.EF11` (and `DuckDB.EFCoreProvider.EF11.NTS` for spatial support). See [shared development and package selection](docs/EF10-EF11-SUPPORT.md). DuckDB is an embedded analytical database, so some relational features differ from server databases. Unsupported DuckDB features should fail clearly or be documented as provider limitations.
 
 For the full feature support matrix, the DuckDB engine limitations, and the roadmap, see
 [docs/CAPABILITY-MAP.md](docs/CAPABILITY-MAP.md). For the `dotnet ef` migrations workflow and its
