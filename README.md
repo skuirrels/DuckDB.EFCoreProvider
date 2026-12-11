@@ -159,7 +159,9 @@ unavailable in this profile. See the complete
 DuckLake reads can scale across separate read-only contexts and connections attached to the same catalog when the
 metadata backend supports the required client concurrency. Use one `DbContext` per concurrent operation; a context
 is not thread-safe. PostgreSQL metadata supports multiple local or remote clients, while a DuckDB metadata file is a
-single-client profile. `ReadOnly()` controls one attachment and does not create a replica or add application locking.
+single-client profile: one process, whose writable contexts for the file share one DuckDB host instance
+([details](docs/DUCKLAKE.md#concurrency-and-read-scaling)). `ReadOnly()` controls one attachment and does not create
+a replica or add application locking.
 
 ## Experimental Quack profile
 

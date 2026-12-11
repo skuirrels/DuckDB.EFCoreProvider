@@ -2,6 +2,19 @@
 
 All notable changes to `DuckDB.EFCoreProvider` are documented here. The package follows [semantic versioning](VERSIONING.md); the same notes ship in the NuGet package's release notes.
 
+## Unreleased
+
+- Fix concurrent DuckLake contexts in one process on the same local metadata file. Each connection used its own
+  DuckDB instance and attached the single-client file independently, so concurrent contexts did not see each
+  other's commits and DuckLake could not report their conflicts. Several migrators could all claim the migrations
+  lock and apply the same migrations, the lock could be left held, and the metadata could be corrupted. Writable
+  contexts for the same file now share one in-memory host instance with a single attachment, released when the last
+  of their connections is disposed, and attaching the catalog is serialised, so concurrent contexts can also create
+  a new catalog. `Exists()` reports a missing local metadata file without opening a probe instance.
+  `ConfigureConnection(...)` now runs on the shared instance for each connection, so it must be idempotent,
+  such as `CREATE OR REPLACE SECRET`. Read-only and snapshot contexts, named-secret catalogs and explicit hosts are
+  unchanged. This also fixes the intermittent `DuckLakeMigrationsTests` lock timeout in CI.
+
 ## 1.36.1
 
 - Documentation only, no code changes: the README now explains running Dapper or ADO.NET on the context's

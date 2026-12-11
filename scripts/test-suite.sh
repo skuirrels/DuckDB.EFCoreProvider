@@ -75,6 +75,7 @@ production_gate_patterns=(
     NativeAotWorkflowTests
     RetryingExecutionStrategyTests
     HiLoKeyGenerationTests
+    DuckLakeLocalCatalogHostTests
 )
 compatibility_patterns=(
     Query.PrecompiledQueryDuckDBTest.FromSql
