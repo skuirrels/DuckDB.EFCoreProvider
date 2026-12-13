@@ -146,8 +146,9 @@ protected override void OnModelCreating(ModelBuilder modelBuilder)
 - Each block is reserved and committed on a separate connection, outside the caller's transaction. A rolled-back
   transaction leaves a gap; it never reuses a value.
 - Concurrent writers update the same counter row, which DuckLake reports as a commit conflict, and the losing
-  writer retries with the new value. This needs a metadata catalog that supports concurrent clients, such as
-  PostgreSQL; a DuckDB-file catalog is single-client.
+  writer retries with the new value. Writers in one process share a DuckDB-file catalog's host instance (see
+  [Concurrency and read scaling](#concurrency-and-read-scaling)); writers in separate processes need a metadata
+  catalog that supports concurrent clients, such as PostgreSQL.
 - Contexts in one process that use the same catalog share their current block. Unused values in a block are lost
   when the process exits, so keys are unique and increasing within a block but not gap-free.
 - Keys you set yourself are kept. Do not mix hand-assigned keys and Hi-Lo keys on the same table after the counter
@@ -176,12 +177,13 @@ DuckLake has no enforced keys and no `RETURNING`, so the provider adapts EF's mi
   migrator can claim a missing row, and the timeout message then shows the `INSERT` that restores it.
 - **Transactions.** DuckLake DDL is transactional, so a failing migration rolls back its schema changes and its
   history row.
-- **Catalogs.** The lock relies on DuckLake's commit conflicts, which the functional tests verify with a DuckDB-file
-  catalog shared by contexts in one process. Migrators in separate processes need a catalog that supports concurrent
+- **Catalogs.** The lock relies on DuckLake's commit conflicts, which the functional tests verify with concurrent
+  migrators on a new DuckDB-file catalog in one process: they share one host instance, so the provider also
+  serialises the catalog's first attach. Migrators in separate processes need a catalog that supports concurrent
   clients, such as PostgreSQL; the external test suite runs concurrent migrators, each on its own DuckDB instance,
-  against a PostgreSQL catalog. Two separate instances on a SQLite catalog fail with "database is locked". Create the
-  catalog before migrators start in parallel: DuckLake's first attach of a new catalog is not safe to run
-  concurrently, on either a DuckDB-file or a PostgreSQL catalog.
+  against a PostgreSQL catalog. Two separate instances on a SQLite catalog fail with "database is locked". Across
+  processes, create the catalog before migrators start in parallel: DuckLake's first attach of a new catalog is not
+  safe to run concurrently from separate instances, on either a DuckDB-file or a PostgreSQL catalog.
 
 Applied in place:
 
@@ -254,9 +256,28 @@ DuckLake concurrency is governed by the metadata catalog as well as by EF Core:
 
 | Metadata catalog | Intended concurrency model |
 |---|---|
-| DuckDB file | One client. Use it for local, single-client workloads. |
+| DuckDB file | One client: one process. Contexts in that process share one host instance, below. |
 | SQLite | Multiple local clients, with SQLite locking and retry limitations. |
 | PostgreSQL | Multiple local or remote clients. Use this profile for multi-user deployments. |
+
+A local metadata file (`UseDuckLake(path)` or `UseLocalMetadata(path)`) on the provider's default in-memory host is
+shared within a process. Every writable context for the same file uses one DuckDB host instance, with a single
+attachment of the catalog, so DuckLake sees every transaction on it and reports conflicting commits instead of
+letting each context write through its own instance. The host lives while any context's connection for that file is
+undisposed; disposing the last one closes the instance and the metadata file. As a result:
+
+- Concurrent contexts in one process, such as per-request contexts in a web application, can read and write the
+  same DuckDB-file catalog. Commits that conflict fail with a DuckLake transaction conflict; use the retrying
+  execution strategy below to replay them.
+- The provider serialises only the attachment itself, so concurrent contexts can create a new catalog safely. It
+  does not serialise queries or transactions.
+- `ConfigureConnection(...)` runs for each connection on the shared instance, so make it idempotent, for example
+  `CREATE OR REPLACE SECRET`. Instance settings such as `MemoryLimit(...)` and `Threads(...)` apply to the shared
+  instance, so contexts for the same file should configure the same values.
+- A `ReadOnly()` or snapshot context cannot share the writable instance, because DuckDB attaches a file once per
+  instance. Such contexts share a separate instance with each other, which is a second client of the file.
+- A named-secret catalog, an explicit `:memory:?cache=shared` or file-backed host, and a caller-supplied
+  connection keep the instance they are given.
 
 `ReadOnly()` controls the permissions of one DuckLake attachment; it does not create or manage a replica. Scale
 reads with separate read-only `DbContext` instances/connections attached to a metadata catalog that supports the

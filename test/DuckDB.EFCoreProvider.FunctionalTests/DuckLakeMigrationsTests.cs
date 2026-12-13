@@ -166,9 +166,8 @@ public sealed class DuckLakeMigrationsTests : IDisposable
             .ToArray();
         try
         {
-            // DuckLake's first attach of a new catalog is not safe to run concurrently, so create it before the race.
-            contexts[0].Database.OpenConnection();
-            contexts[0].Database.CloseConnection();
+            // The contexts share one host instance for the local catalog, so they race on its attachment and on the
+            // lock row inside one DuckLake catalog. The catalog does not exist yet: its first attach is part of the race.
 
             using var start = new Barrier(contexts.Length);
             await Task.WhenAll(contexts.Select(context => Task.Run(() =>

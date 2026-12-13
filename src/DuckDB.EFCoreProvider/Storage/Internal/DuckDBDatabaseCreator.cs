@@ -124,6 +124,11 @@ public class DuckDBDatabaseCreator : RelationalDatabaseCreator
                 return true;
             }
 
+            if (TryGetLocalDuckLakeMetadataPath() is { } metadataPath && !File.Exists(metadataPath))
+            {
+                return false;
+            }
+
             using var probeConnection = _connection.CreateReadOnlyConnection();
 
             try
@@ -181,6 +186,14 @@ public class DuckDBDatabaseCreator : RelationalDatabaseCreator
         return true;
     }
 
+    // A missing local metadata file is reported without opening a read-only probe instance. An existing file is still
+    // probed, because only an attach shows whether it is a catalog this profile can open: an older catalog, for
+    // example, needs AUTOMATIC_MIGRATION first.
+    private string? TryGetLocalDuckLakeMetadataPath()
+        => _duckLakeOptions is { UsesSecret: false, MetadataSource: { Length: > 0 } metadataSource }
+            ? Path.GetFullPath(metadataSource)
+            : null;
+
     /// <inheritdoc />
     public override async Task<bool> ExistsAsync(CancellationToken cancellationToken = default)
     {
@@ -197,6 +210,11 @@ public class DuckDBDatabaseCreator : RelationalDatabaseCreator
         if (_duckLakeCatalogReadyForEnsureCreated)
         {
             return true;
+        }
+
+        if (TryGetLocalDuckLakeMetadataPath() is { } metadataPath && !File.Exists(metadataPath))
+        {
+            return false;
         }
 
         await using var probeConnection = _connection.CreateReadOnlyConnection();

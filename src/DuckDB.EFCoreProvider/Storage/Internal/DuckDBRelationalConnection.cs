@@ -129,7 +129,10 @@ public class DuckDBRelationalConnection : RelationalConnection, IDuckDBRelationa
 
         if (UsesAttachedCatalog)
         {
-            return new DuckDBConnection(GetValidatedConnectionString());
+            var connectionString = GetValidatedConnectionString();
+            return TryGetLocalDuckLakeHostKey(connectionString) is { } hostKey
+                ? DuckLakeLocalCatalogHosts.CreateConnection(hostKey, connectionString)
+                : new DuckDBConnection(connectionString);
         }
 
         var connection = _providerFactory.CreateConnection()
@@ -137,6 +140,31 @@ public class DuckDBRelationalConnection : RelationalConnection, IDuckDBRelationa
                 $"{_providerFactory.GetType().Name}.CreateConnection() returned null.");
         connection.ConnectionString = GetValidatedConnectionString();
         return connection;
+    }
+
+    // A local DuckDB metadata file supports one client, so every connection to it from this process shares one host
+    // instance (see DuckLakeLocalCatalogHosts). Only the provider's default unshared in-memory host is replaced: an
+    // explicit shared or file-backed host is already one instance. Read-only and snapshot attachments cannot share
+    // an instance with the writable attachment of the same file, so they get a host of their own.
+    private string? TryGetLocalDuckLakeHostKey(string connectionString)
+    {
+        if (_duckLakeOptions is not { UsesSecret: false, MetadataSource: { Length: > 0 } metadataSource } profile)
+        {
+            return null;
+        }
+
+        var dataSource = new DuckDBConnectionStringBuilder { ConnectionString = connectionString }.DataSource;
+        if (!string.Equals(dataSource, DuckDBConnectionStringBuilder.InMemoryDataSource, StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var access = profile.IsReadOnly
+            ? string.Create(
+                CultureInfo.InvariantCulture,
+                $"read-only|{profile.SnapshotVersion}|{profile.SnapshotTime?.ToString("O", CultureInfo.InvariantCulture)}")
+            : "writable";
+        return $"{access}|{ResolvePath(Path.GetFullPath(metadataSource))}";
     }
 
     /// <inheritdoc />
@@ -964,28 +992,42 @@ public class DuckDBRelationalConnection : RelationalConnection, IDuckDBRelationa
             "DuckLakeAttachment",
             _duckLakeOptions.CatalogName);
 
+        var host = DuckLakeLocalCatalogHosts.GetHost(GetRequiredNativeCatalogConnection());
+        host?.AttachGate.Wait();
         try
         {
             using var command = DbConnection.CreateCommand();
             var commandText = new StringBuilder();
+            var attaching = new List<DuckLakeOptions>();
             foreach (var profile in _duckLakeOptions.AdditionalCatalogs.Prepend(_duckLakeOptions))
             {
                 var attachedDatabase = GetAttachedDatabase(profile.CatalogName);
+                if (attachedDatabase is not null && host?.Attached(profile) == true)
+                {
+                    continue;
+                }
+
                 EnsureCompatibleAttachedDatabase(profile, attachedDatabase);
                 if (attachedDatabase is null)
                 {
                     commandText.Append(DuckLakeAttachCommandBuilder.BuildAttachment(profile)).Append(' ');
+                    attaching.Add(profile);
                 }
             }
 
             commandText.Append(DuckLakeAttachCommandBuilder.BuildUse(_duckLakeOptions));
             command.CommandText = commandText.ToString();
             command.ExecuteNonQuery();
+            host?.RecordAttached(attaching);
         }
         catch (Exception exception)
         {
             operation.Fail(exception);
             throw;
+        }
+        finally
+        {
+            host?.AttachGate.Release();
         }
 
         operation.Complete();
@@ -1005,29 +1047,47 @@ public class DuckDBRelationalConnection : RelationalConnection, IDuckDBRelationa
             "DuckLakeAttachment",
             _duckLakeOptions.CatalogName);
 
+        var host = DuckLakeLocalCatalogHosts.GetHost(GetRequiredNativeCatalogConnection());
+        if (host is not null)
+        {
+            await host.AttachGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         try
         {
             await using var command = DbConnection.CreateCommand();
             var commandText = new StringBuilder();
+            var attaching = new List<DuckLakeOptions>();
             foreach (var profile in _duckLakeOptions.AdditionalCatalogs.Prepend(_duckLakeOptions))
             {
                 var attachedDatabase = await GetAttachedDatabaseAsync(profile.CatalogName, cancellationToken)
                     .ConfigureAwait(false);
+                if (attachedDatabase is not null && host?.Attached(profile) == true)
+                {
+                    continue;
+                }
+
                 EnsureCompatibleAttachedDatabase(profile, attachedDatabase);
                 if (attachedDatabase is null)
                 {
                     commandText.Append(DuckLakeAttachCommandBuilder.BuildAttachment(profile)).Append(' ');
+                    attaching.Add(profile);
                 }
             }
 
             commandText.Append(DuckLakeAttachCommandBuilder.BuildUse(_duckLakeOptions));
             command.CommandText = commandText.ToString();
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            host?.RecordAttached(attaching);
         }
         catch (Exception exception)
         {
             operation.Fail(exception);
             throw;
+        }
+        finally
+        {
+            host?.AttachGate.Release();
         }
 
         operation.Complete();
