@@ -2,10 +2,10 @@
 
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
-    <EFCoreVersion>10.0.10</EFCoreVersion>
-    <EFCoreVersion Condition="'$(DuckDBIsEF11)' == 'true'">11.0.0</EFCoreVersion>
+    <EFCoreVersion>10.0.16</EFCoreVersion>
+    <EFCoreVersion Condition="'$(DuckDBIsEF11)' == 'true'">11.0.1</EFCoreVersion>
     <!-- Allow EF servicing patches only within each supported major version. -->
-    <EFCorePackageVersion>[10.0.10,10.1.0)</EFCorePackageVersion>
+    <EFCorePackageVersion>[10.0.16,10.1.0)</EFCorePackageVersion>
     <EFCorePackageVersion Condition="'$(DuckDBIsEF11)' == 'true'">[$(EFCoreVersion),11.1.0)</EFCorePackageVersion>
   </PropertyGroup>
 
@@ -32,8 +32,8 @@
   <ItemGroup>
     <!-- Test-only dependencies -->
     <PackageVersion Include="Microsoft.EntityFrameworkCore.Relational.Specification.Tests" Version="$(EFCoreVersion)" />
-    <PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.10" />
-    <PackageVersion Include="Microsoft.Extensions.Configuration.Json" Version="10.0.10" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.Json" Version="10.0.16" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.8.1" />
     <PackageVersion Include="pengdows.crud.fakeDb" Version="2.0.5" />
     <PackageVersion Include="AwesomeAssertions" Version="9.4.0" />

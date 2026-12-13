@@ -12,6 +12,9 @@ All notable changes to `DuckDB.EFCoreProvider` are documented here. The package 
   `release/10.0` does, so the change has no effect once EF ships it. Single queries are unchanged. DuckDB 2.0.1
   exposed the problem, but DuckDB 1.5 gave no ordering guarantee either. Four split-include tests that were
   skipped now run.
+- Build against EF Core 10.0.16 and 11.0.1, and require them as the minimum: EF10 packages now depend on
+  `[10.0.16, 10.1.0)` and EF11 packages on `[11.0.1, 11.1.0)`. The `dotnet-ef` tool manifests move to the same
+  versions.
 
 ## 1.36.1
 
