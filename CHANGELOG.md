@@ -12,6 +12,9 @@ All notable changes to `DuckDB.EFCoreProvider` are documented here. The package 
   `release/10.0` does, so the change has no effect once EF ships it. Single queries are unchanged. DuckDB 2.0.1
   exposed the problem, but DuckDB 1.5 gave no ordering guarantee either. Four split-include tests that were
   skipped now run.
+- Build against EF Core 10.0.16 and 11.0.1, and require them as the minimum: EF10 packages now depend on
+  `[10.0.16, 10.1.0)` and EF11 packages on `[11.0.1, 11.1.0)`. The `dotnet-ef` tool manifests move to the same
+  versions.
 - Fix concurrent DuckLake contexts in one process on the same local metadata file. Each connection used its own
   DuckDB instance and attached the single-client file independently, so concurrent contexts did not see each
   other's commits and DuckLake could not report their conflicts. Several migrators could all claim the migrations
