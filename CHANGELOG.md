@@ -2,8 +2,16 @@
 
 All notable changes to `DuckDB.EFCoreProvider` are documented here. The package follows [semantic versioning](VERSIONING.md); the same notes ship in the NuGet package's release notes.
 
-## Unreleased
+## 1.36.2
 
+- Upgrade `Skuirrels.DuckDB.NET.Data.Full` from 1.5.7 to 1.5.8, which reads `DECIMAL` columns of more than 18
+  digits, such as `DECIMAL(28,12)`, without `BigInteger`. The old read allocated for every value and had become
+  about twice as slow on .NET 11. In the driver's benchmark, reading 2.6 million `DECIMAL(28,12)` values drops from
+  259 ms to 34 ms on .NET 10 and from 563 ms to 27 ms on .NET 11, with nothing allocated per value. Such a value
+  now keeps the scale of its column, as a `DECIMAL` of 18 digits or fewer already did: `1.5` in a `DECIMAL(28,12)`
+  column reads as `1.500000000000`. The values compare equal, but `ToString()` and serialised output now show the
+  trailing zeros. This applies when the digits fit the 96 bits of `System.Decimal` and the column's scale is 28 or
+  less; larger values are rounded as before.
 - Fix split queries whose `Skip`/`Take` page sits in a joined subquery returning empty or incomplete collections,
   with no error. EF Core 10.0.16 and 11.0.1 add the key ordering that makes each split command choose the same rows
   only to the outer query, so a subquery ordered by a non-unique column, such as `OrderBy(p => p.Name).Take(10)`

@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Version>1.36.1</Version>
+    <Version>1.36.2</Version>
     <PackageVersion>$(Version)</PackageVersion>
     <PackageId>DuckDB.EFCoreProvider</PackageId>
     <PackageId Condition="'$(DuckDBIsEF11)' == 'true'">DuckDB.EFCoreProvider.EF11</PackageId>
-    <FileVersion>1.35.0.0</FileVersion>
+    <FileVersion>1.36.2.0</FileVersion>
     <Authors>skuirrels</Authors>
     <Description>DuckDB, DuckLake and Parquet provider for Entity Framework Core 10, for analytics at cloud scale. Targets .NET 10 and also runs on .NET 11. For EF Core 11, use DuckDB.EFCoreProvider.EF11.</Description>
     <Description Condition="'$(DuckDBIsEF11)' == 'true'">DuckDB, DuckLake and Parquet provider for Entity Framework Core 11, for analytics at cloud scale. Targets .NET 11. For EF Core 10, use DuckDB.EFCoreProvider.</Description>
@@ -24,9 +24,15 @@
     <NoWarn>$(NoWarn);EF1001;EF9100;CS1591</NoWarn>
     <IsPackable>true</IsPackable>
     <!-- Compare the packed public API against the last published release (see Directory.Build.props). -->
-    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' != 'true'">1.36.0</PackageValidationBaselineVersion>
-    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' == 'true'">1.36.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' != 'true'">1.36.1</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' == 'true'">1.36.1</PackageValidationBaselineVersion>
     <PackageReleaseNotes>
+1.36.2 (EF10 and EF11)
+- Upgrade Skuirrels.DuckDB.NET.Data.Full from 1.5.7 to 1.5.8. DECIMAL columns of more than 18 digits, such as DECIMAL(28,12), are read without BigInteger and with no allocation per value: about eight times faster on .NET 10 and twenty times faster on .NET 11, where the old read had become twice as slow. Such a value now keeps its column's scale, so 1.5 in a DECIMAL(28,12) column reads as 1.500000000000; values compare equal, but ToString() and serialised output show the trailing zeros.
+- Fix split queries whose Skip/Take page sits in a joined subquery returning empty or incomplete collections, with no error (dotnet/efcore#39206). The provider now copies EF's key ordering into the paged subquery. Single queries are unchanged.
+- Build against EF Core 10.0.16 and 11.0.1 and require them as the minimum: EF10 packages depend on [10.0.16, 10.1.0) and EF11 packages on [11.0.1, 11.1.0).
+- Fix concurrent DuckLake contexts in one process on the same local metadata file, which did not see each other's commits and could apply the same migrations twice or corrupt the metadata. Writable contexts for the same file now share one host instance with a single attachment. ConfigureConnection(...) runs on the shared instance for each connection, so it must be idempotent, such as CREATE OR REPLACE SECRET.
+
 1.36.1 (EF10 and EF11)
 - Documentation only, no code changes: the README now explains running Dapper or ADO.NET on the context's connection. Open it with Database.OpenConnectionAsync() first, because a connection Dapper opens itself skips extension loading, ConfigureConnection, and DuckLake or encrypted catalogue attachment, so its queries reach the empty host database.
 
