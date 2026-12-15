@@ -37,7 +37,7 @@ public partial class CompiledModelDuckDBTest
                 Assert.StartsWith("TIMESTAMP_S '", Mapping(nameof(TemporalRow.StampS)).GenerateSqlLiteral(Clock));
                 Assert.IsType<DuckDBTimestampTzTypeMapping>(Mapping(nameof(TemporalRow.Instant)));
                 Assert.Equal(typeof(DateTimeOffset), Mapping(nameof(TemporalRow.Instant)).ClrType);
-                Assert.StartsWith("TIMETZ '", Mapping(nameof(TemporalRow.ClockTz)).GenerateSqlLiteral(new TimeOnly(10, 5)));
+                Assert.Equal("TIME '10:05:00'::TIMETZ", Mapping(nameof(TemporalRow.ClockTz)).GenerateSqlLiteral(new TimeOnly(10, 5)));
                 Assert.Equal(typeof(TimeSpan), Mapping(nameof(TemporalRow.Duration)).ClrType);
                 // Precompiled queries cast the converter to the provider's type, so the compiled model must keep it.
                 Assert.IsType<DuckDBTimeSpanToTimeOnlyValueConverter>(Mapping(nameof(TemporalRow.Duration)).Converter);

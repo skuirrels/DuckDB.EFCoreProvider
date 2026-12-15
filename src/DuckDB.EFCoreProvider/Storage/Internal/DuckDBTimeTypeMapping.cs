@@ -35,13 +35,16 @@ public class DuckDBTimeTypeMapping : RelationalTypeMapping
         nameof(ConvertTimeTzToTimeOnly),
         BindingFlags.Public | BindingFlags.Static)!;
 
-    // Keyed by store-type name rather than DuckDBType because the DuckDBType enum does not contain TIME_NS.
-    private static readonly IReadOnlyDictionary<string, string> Formats = new Dictionary<string, string>
-    {
-        ["TIME"] = @"TIME '{0:HH\:mm\:ss\.FFFFFFF}'",
-        ["TIMETZ"] = @"TIMETZ '{0:HH\:mm\:ss\.FFFFFFF}'",
-        ["TIME_NS"] = @"'{0:HH\:mm\:ss\.FFFFFFF}00'::TIME_NS"
-    };
+    private const string TimeFormat = @"TIME '{0:HH\:mm\:ss\.FFFFFFF}'";
+
+    // A TIME cast to TIMETZ, which is how a bound TimeOnly parameter reaches a TIMETZ column. DuckDB 1.5 reads a
+    // TIMETZ string at the offset of the session TimeZone but casts a TIME at +00, so a TIMETZ '...' literal would
+    // not equal the value a parameter stored unless the session ran in UTC.
+    private const string TimeTzFormat = @"TIME '{0:HH\:mm\:ss\.FFFFFFF}'::TIMETZ";
+
+    // All seven digits are always written: with none, the two zeros that pad ticks to nanoseconds would follow the
+    // seconds and turn 10:05:30 into 10:05:3000.
+    private const string TimeNsFormat = @"'{0:HH\:mm\:ss\.fffffff}00'::TIME_NS";
 
     internal static readonly RelationalTypeMapping Time = new DuckDBTimeTypeMapping(
         "TIME",
@@ -159,12 +162,13 @@ public class DuckDBTimeTypeMapping : RelationalTypeMapping
         base.ConfigureParameter(parameter);
     }
 
+    // The store type is whatever the model configured, such as "timetz" or "TIME WITH TIME ZONE", so the format
+    // follows the resolved DuckDB type. TIME_NS is matched by name because DuckDBType has no member for it.
     /// <inheritdoc />
     protected override string SqlLiteralFormatString
-    {
-        get
-        {
-            return Formats.TryGetValue(StoreType, out var format) ? format : base.SqlLiteralFormatString;
-        }
-    }
+        => DuckDbType == DuckDBType.TimeTz
+            ? TimeTzFormat
+            : StoreType.Equals("TIME_NS", StringComparison.OrdinalIgnoreCase)
+                ? TimeNsFormat
+                : TimeFormat;
 }

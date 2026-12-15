@@ -2,6 +2,31 @@
 
 All notable changes to `DuckDB.EFCoreProvider` are documented here. The package follows [semantic versioning](VERSIONING.md); the same notes ship in the NuGet package's release notes.
 
+## 1.36.3
+
+- Fix a `TimeOnly` constant compared with a `TIMETZ` column matching nothing when the DuckDB session `TimeZone` is
+  not UTC. The session zone defaults to the machine's, so this affected any machine away from UTC. The constant was
+  written as `TIMETZ '23:59:00'`, which DuckDB 1.5 reads at the session's offset, while a `TimeOnly` parameter
+  arrives as a `TIME` and is stored at `+00`. `Where(row => row.Opens == new TimeOnly(23, 59))` therefore found no
+  rows that `SaveChanges` had written, although the same comparison with a variable did. The constant is now
+  written as `TIME '23:59:00'::TIMETZ`, the value a parameter produces. Migration seed data and native column
+  defaults were written the same way, so on a machine away from UTC earlier versions stored those values at the
+  session's offset, as DuckLake column defaults and `TIMETZ` strings in raw SQL still are. Such a value reads
+  back with the right clock time but equals neither a constant nor a parameter; to bring existing rows into
+  line, run `UPDATE t SET c = c::TIME::TIMETZ`, which keeps the clock time and resets the offset.
+- Fix `TimeOnly` constants on a time column whose type is not spelt as the provider spells it.
+  `HasColumnType("time")`, `"timetz"` or `"TIME WITH TIME ZONE"` wrote the constant without quotes, as in
+  `= 23:59`, which DuckDB rejects with a parser error. The literal now follows the column's DuckDB type rather
+  than the exact text of its name.
+- Write every digit of a `TimeOnly` constant on a `TIME_NS` column. A whole-second value was written as
+  `'10:05:3000'::TIME_NS`, which DuckDB 1.5 happens to read as `10:05:30` and DuckDB 2.0.1 rejects.
+- `ValueTranslationRegressionTests` no longer depends on the machine's time zone, and its `TIMETZ` test runs in a
+  session away from UTC so that CI covers the fix above. Its `DateTimeOffset` constructor test asserted on a
+  projection, which was never translated: EF evaluates a constructor at the top of a `Select` on the client,
+  where .NET gives an unspecified `DateTime` the machine's local offset. `new DateTimeOffset(dateTime)` reads the
+  value as UTC where it is translated to SQL, such as in `Where`, `OrderBy` or an aggregate. The test now checks
+  those.
+
 ## 1.36.2
 
 - Upgrade `Skuirrels.DuckDB.NET.Data.Full` from 1.5.7 to 1.5.8, which reads `DECIMAL` columns of more than 18

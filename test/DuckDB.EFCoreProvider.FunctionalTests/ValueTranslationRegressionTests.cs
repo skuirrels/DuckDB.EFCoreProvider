@@ -1,5 +1,7 @@
 ﻿using DuckDB.EFCoreProvider.Extensions;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
 using Xunit;
 
 namespace Microsoft.EntityFrameworkCore;
@@ -82,25 +84,48 @@ public sealed class ValueTranslationRegressionTests : DuckDBTestBase
             Assert.Equal(Stamp.UtcDateTime.AddHours(9), result.LocalDateTime);
         });
 
+    // EF evaluates a constructor at the top of a projection on the client, where .NET gives an unspecified DateTime
+    // the machine's offset. The translation is checked where it runs in SQL: in a predicate and in an aggregate. The
+    // session runs away from UTC, so reading the value at the session TimeZone instead of UTC would fail.
     [ConditionalTheory]
     [InlineData(false)]
     [InlineData(true)]
     public void DateTimeOffset_constructors_read_the_clock_time_at_the_offset(bool duckLake)
-        => Run(duckLake, context =>
-        {
-            var result = context.Rows.Where(row => row.Id == 1)
-                .Select(row => new
-                {
-                    Utc = new DateTimeOffset(row.Clock),
-                    Ahead = new DateTimeOffset(row.Clock, TimeSpan.FromHours(3)),
-                    Behind = new DateTimeOffset(row.Clock, TimeSpan.FromMinutes(-150))
-                })
-                .Single();
+        => Run(
+            duckLake,
+            context =>
+            {
+                var utc = new DateTimeOffset(Clock, TimeSpan.Zero);
+                var ahead = new DateTimeOffset(Clock, TimeSpan.FromHours(3));
+                var behind = new DateTimeOffset(Clock, TimeSpan.FromMinutes(-150));
 
-            Assert.Equal(new DateTimeOffset(Clock, TimeSpan.Zero), result.Utc);
-            Assert.Equal(new DateTimeOffset(Clock, TimeSpan.FromHours(3)), result.Ahead);
-            Assert.Equal(new DateTimeOffset(Clock, TimeSpan.FromMinutes(-150)), result.Behind);
-        });
+                var filtered = context.Rows
+                    .Where(row => new DateTimeOffset(row.Clock) == utc
+                        && new DateTimeOffset(row.Clock, TimeSpan.FromHours(3)) == ahead
+                        && new DateTimeOffset(row.Clock, TimeSpan.FromMinutes(-150)) == behind)
+                    .Select(row => row.Id);
+
+                Assert.Contains("timezone('UTC'", filtered.ToQueryString());
+                Assert.Equal([1], filtered.ToArray());
+
+                var first = context.Rows.Where(row => row.Id == 1);
+                Assert.Equal(utc, first.Max(row => new DateTimeOffset(row.Clock)));
+                Assert.Equal(ahead, first.Max(row => new DateTimeOffset(row.Clock, TimeSpan.FromHours(3))));
+                Assert.Equal(behind, first.Max(row => new DateTimeOffset(row.Clock, TimeSpan.FromMinutes(-150))));
+
+                // An explicit offset leaves nothing to the machine, so these still project the same value anywhere.
+                var projected = first
+                    .Select(row => new
+                    {
+                        Ahead = new DateTimeOffset(row.Clock, TimeSpan.FromHours(3)),
+                        Behind = new DateTimeOffset(row.Clock, TimeSpan.FromMinutes(-150))
+                    })
+                    .Single();
+
+                Assert.Equal(ahead, projected.Ahead);
+                Assert.Equal(behind, projected.Behind);
+            },
+            awayFromUtc: true);
 
     [ConditionalFact]
     public void DateTimeOffset_constructor_with_a_non_constant_offset_is_not_translated()
@@ -113,17 +138,59 @@ public sealed class ValueTranslationRegressionTests : DuckDBTestBase
                 .ToArray());
         });
 
+    // The session runs away from UTC: DuckDB 1.5 reads a TIMETZ string at the session offset but casts a TIME, which
+    // is how a parameter arrives, at +00, so a constant written as a TIMETZ string would not match the stored value.
     [ConditionalTheory]
     [InlineData(false)]
     [InlineData(true)]
     public void TimeOnly_mapped_to_TIMETZ_round_trips(bool duckLake)
-        => Run(duckLake, context =>
-        {
-            Assert.Equal(
-                [new TimeOnly(10, 5, 30), new TimeOnly(23, 59)],
-                context.Rows.OrderBy(row => row.Id).Select(row => row.ClockTz).ToArray());
-            Assert.Equal([2], context.Rows.Where(row => row.ClockTz == new TimeOnly(23, 59)).Select(row => row.Id).ToArray());
-        });
+        => Run(
+            duckLake,
+            context =>
+            {
+                Assert.Equal(
+                    [new TimeOnly(10, 5, 30), new TimeOnly(23, 59)],
+                    context.Rows.OrderBy(row => row.Id).Select(row => row.ClockTz).ToArray());
+
+                var constant = context.Rows.Where(row => row.ClockTz == new TimeOnly(23, 59)).Select(row => row.Id);
+                Assert.Contains("TIME '23:59:00'::TIMETZ", constant.ToQueryString());
+                Assert.Equal([2], constant.ToArray());
+
+                var time = new TimeOnly(10, 5, 30);
+                Assert.Equal([1], context.Rows.Where(row => row.ClockTz == time).Select(row => row.Id).ToArray());
+            },
+            awayFromUtc: true);
+
+    [ConditionalTheory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TimeOnly_constants_compare_whatever_the_spelling_of_the_column_type(bool duckLake)
+        => Run(
+            duckLake,
+            context =>
+            {
+                var whole = new TimeOnly(10, 5, 30);
+                var fraction = new TimeOnly(23, 59, 0, 500);
+
+                Assert.Equal([1], context.Rows.Where(row => row.ClockLower == new TimeOnly(10, 5, 30)).Select(row => row.Id).ToArray());
+                Assert.Equal([1], context.Rows.Where(row => row.ClockTzLong == new TimeOnly(10, 5, 30)).Select(row => row.Id).ToArray());
+                Assert.Equal([1], context.Rows.Where(row => row.ClockNs == new TimeOnly(10, 5, 30)).Select(row => row.Id).ToArray());
+                Assert.Equal([2], context.Rows.Where(row => row.ClockNs == new TimeOnly(23, 59, 0, 500)).Select(row => row.Id).ToArray());
+
+                var mappings = context.GetService<IRelationalTypeMappingSource>();
+                string Literal(string storeType, TimeOnly value)
+                    => mappings.FindMapping(typeof(TimeOnly), storeType)!.GenerateSqlLiteral(value);
+
+                Assert.Equal("TIME '10:05:30'", Literal("TIME", whole));
+                Assert.Equal("TIME '10:05:30'", Literal("time", whole));
+                Assert.Equal("TIME '23:59:00.5'", Literal("TIME WITHOUT TIME ZONE", fraction));
+                Assert.Equal("TIME '10:05:30'::TIMETZ", Literal("TIMETZ", whole));
+                Assert.Equal("TIME '10:05:30'::TIMETZ", Literal("timetz", whole));
+                Assert.Equal("TIME '23:59:00.5'::TIMETZ", Literal("TIME WITH TIME ZONE", fraction));
+                Assert.Equal("'10:05:30.000000000'::TIME_NS", Literal("TIME_NS", whole));
+                Assert.Equal("'23:59:00.500000000'::TIME_NS", Literal("time_ns", fraction));
+            },
+            awayFromUtc: true);
 
 #if NET11_0_OR_GREATER
     [ConditionalTheory]
@@ -151,7 +218,7 @@ public sealed class ValueTranslationRegressionTests : DuckDBTestBase
         });
 #endif
 
-    private void Run(bool duckLake, Action<ValueContext> test)
+    private void Run(bool duckLake, Action<ValueContext> test, bool awayFromUtc = false)
     {
         var root = Path.Combine(Path.GetTempPath(), $"value_translation_{Guid.NewGuid():N}");
         try
@@ -173,6 +240,13 @@ public sealed class ValueTranslationRegressionTests : DuckDBTestBase
             }
 
             using var context = new ValueContext(options);
+            if (awayFromUtc)
+            {
+                // Set before the rows are written, so that they are stored and compared in the same session zone.
+                context.Database.OpenConnection();
+                context.Database.ExecuteSqlRaw("SET TimeZone = 'Asia/Tokyo'");
+            }
+
             context.Database.EnsureCreated();
             context.Rows.AddRange(
                 new ValueRow
@@ -184,7 +258,10 @@ public sealed class ValueTranslationRegressionTests : DuckDBTestBase
                     Json = """{"OptionalInt": null}""",
                     Stamp = Stamp,
                     Clock = Clock,
-                    ClockTz = new TimeOnly(10, 5, 30)
+                    ClockTz = new TimeOnly(10, 5, 30),
+                    ClockLower = new TimeOnly(10, 5, 30),
+                    ClockTzLong = new TimeOnly(10, 5, 30),
+                    ClockNs = new TimeOnly(10, 5, 30)
                 },
                 new ValueRow
                 {
@@ -194,7 +271,10 @@ public sealed class ValueTranslationRegressionTests : DuckDBTestBase
                     Number = "7",
                     Stamp = Stamp.AddDays(1),
                     Clock = Clock.AddDays(1),
-                    ClockTz = new TimeOnly(23, 59)
+                    ClockTz = new TimeOnly(23, 59),
+                    ClockLower = new TimeOnly(23, 59),
+                    ClockTzLong = new TimeOnly(23, 59),
+                    ClockNs = new TimeOnly(23, 59, 0, 500)
                 });
             context.SaveChanges();
             context.ChangeTracker.Clear();
@@ -220,6 +300,9 @@ public sealed class ValueTranslationRegressionTests : DuckDBTestBase
                 {
                     entity.Property(row => row.Id).ValueGeneratedNever();
                     entity.Property(row => row.ClockTz).HasColumnType("TIMETZ");
+                    entity.Property(row => row.ClockLower).HasColumnType("time");
+                    entity.Property(row => row.ClockTzLong).HasColumnType("TIME WITH TIME ZONE");
+                    entity.Property(row => row.ClockNs).HasColumnType("TIME_NS");
                 });
     }
 
@@ -240,5 +323,11 @@ public sealed class ValueTranslationRegressionTests : DuckDBTestBase
         public DateTime Clock { get; set; }
 
         public TimeOnly ClockTz { get; set; }
+
+        public TimeOnly ClockLower { get; set; }
+
+        public TimeOnly ClockTzLong { get; set; }
+
+        public TimeOnly ClockNs { get; set; }
     }
 }
