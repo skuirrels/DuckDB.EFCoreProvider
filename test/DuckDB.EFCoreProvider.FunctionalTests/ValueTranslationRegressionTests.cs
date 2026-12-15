@@ -85,31 +85,47 @@ public sealed class ValueTranslationRegressionTests : DuckDBTestBase
         });
 
     // EF evaluates a constructor at the top of a projection on the client, where .NET gives an unspecified DateTime
-    // the machine's offset. The translation is checked where it runs in SQL: in a predicate and in an aggregate.
+    // the machine's offset. The translation is checked where it runs in SQL: in a predicate and in an aggregate. The
+    // session runs away from UTC, so reading the value at the session TimeZone instead of UTC would fail.
     [ConditionalTheory]
     [InlineData(false)]
     [InlineData(true)]
     public void DateTimeOffset_constructors_read_the_clock_time_at_the_offset(bool duckLake)
-        => Run(duckLake, context =>
-        {
-            var utc = new DateTimeOffset(Clock, TimeSpan.Zero);
-            var ahead = new DateTimeOffset(Clock, TimeSpan.FromHours(3));
-            var behind = new DateTimeOffset(Clock, TimeSpan.FromMinutes(-150));
+        => Run(
+            duckLake,
+            context =>
+            {
+                var utc = new DateTimeOffset(Clock, TimeSpan.Zero);
+                var ahead = new DateTimeOffset(Clock, TimeSpan.FromHours(3));
+                var behind = new DateTimeOffset(Clock, TimeSpan.FromMinutes(-150));
 
-            var filtered = context.Rows
-                .Where(row => new DateTimeOffset(row.Clock) == utc
-                    && new DateTimeOffset(row.Clock, TimeSpan.FromHours(3)) == ahead
-                    && new DateTimeOffset(row.Clock, TimeSpan.FromMinutes(-150)) == behind)
-                .Select(row => row.Id);
+                var filtered = context.Rows
+                    .Where(row => new DateTimeOffset(row.Clock) == utc
+                        && new DateTimeOffset(row.Clock, TimeSpan.FromHours(3)) == ahead
+                        && new DateTimeOffset(row.Clock, TimeSpan.FromMinutes(-150)) == behind)
+                    .Select(row => row.Id);
 
-            Assert.Contains("timezone('UTC'", filtered.ToQueryString());
-            Assert.Equal([1], filtered.ToArray());
+                Assert.Contains("timezone('UTC'", filtered.ToQueryString());
+                Assert.Equal([1], filtered.ToArray());
 
-            var first = context.Rows.Where(row => row.Id == 1);
-            Assert.Equal(utc, first.Max(row => new DateTimeOffset(row.Clock)));
-            Assert.Equal(ahead, first.Max(row => new DateTimeOffset(row.Clock, TimeSpan.FromHours(3))));
-            Assert.Equal(behind, first.Max(row => new DateTimeOffset(row.Clock, TimeSpan.FromMinutes(-150))));
-        });
+                var first = context.Rows.Where(row => row.Id == 1);
+                Assert.Equal(utc, first.Max(row => new DateTimeOffset(row.Clock)));
+                Assert.Equal(ahead, first.Max(row => new DateTimeOffset(row.Clock, TimeSpan.FromHours(3))));
+                Assert.Equal(behind, first.Max(row => new DateTimeOffset(row.Clock, TimeSpan.FromMinutes(-150))));
+
+                // An explicit offset leaves nothing to the machine, so these still project the same value anywhere.
+                var projected = first
+                    .Select(row => new
+                    {
+                        Ahead = new DateTimeOffset(row.Clock, TimeSpan.FromHours(3)),
+                        Behind = new DateTimeOffset(row.Clock, TimeSpan.FromMinutes(-150))
+                    })
+                    .Single();
+
+                Assert.Equal(ahead, projected.Ahead);
+                Assert.Equal(behind, projected.Behind);
+            },
+            awayFromUtc: true);
 
     [ConditionalFact]
     public void DateTimeOffset_constructor_with_a_non_constant_offset_is_not_translated()
@@ -149,29 +165,32 @@ public sealed class ValueTranslationRegressionTests : DuckDBTestBase
     [InlineData(false)]
     [InlineData(true)]
     public void TimeOnly_constants_compare_whatever_the_spelling_of_the_column_type(bool duckLake)
-        => Run(duckLake, context =>
-        {
-            var whole = new TimeOnly(10, 5, 30);
-            var fraction = new TimeOnly(23, 59, 0, 500);
+        => Run(
+            duckLake,
+            context =>
+            {
+                var whole = new TimeOnly(10, 5, 30);
+                var fraction = new TimeOnly(23, 59, 0, 500);
 
-            Assert.Equal([1], context.Rows.Where(row => row.ClockLower == new TimeOnly(10, 5, 30)).Select(row => row.Id).ToArray());
-            Assert.Equal([1], context.Rows.Where(row => row.ClockTzLong == new TimeOnly(10, 5, 30)).Select(row => row.Id).ToArray());
-            Assert.Equal([1], context.Rows.Where(row => row.ClockNs == new TimeOnly(10, 5, 30)).Select(row => row.Id).ToArray());
-            Assert.Equal([2], context.Rows.Where(row => row.ClockNs == new TimeOnly(23, 59, 0, 500)).Select(row => row.Id).ToArray());
+                Assert.Equal([1], context.Rows.Where(row => row.ClockLower == new TimeOnly(10, 5, 30)).Select(row => row.Id).ToArray());
+                Assert.Equal([1], context.Rows.Where(row => row.ClockTzLong == new TimeOnly(10, 5, 30)).Select(row => row.Id).ToArray());
+                Assert.Equal([1], context.Rows.Where(row => row.ClockNs == new TimeOnly(10, 5, 30)).Select(row => row.Id).ToArray());
+                Assert.Equal([2], context.Rows.Where(row => row.ClockNs == new TimeOnly(23, 59, 0, 500)).Select(row => row.Id).ToArray());
 
-            var mappings = context.GetService<IRelationalTypeMappingSource>();
-            string Literal(string storeType, TimeOnly value)
-                => mappings.FindMapping(typeof(TimeOnly), storeType)!.GenerateSqlLiteral(value);
+                var mappings = context.GetService<IRelationalTypeMappingSource>();
+                string Literal(string storeType, TimeOnly value)
+                    => mappings.FindMapping(typeof(TimeOnly), storeType)!.GenerateSqlLiteral(value);
 
-            Assert.Equal("TIME '10:05:30'", Literal("TIME", whole));
-            Assert.Equal("TIME '10:05:30'", Literal("time", whole));
-            Assert.Equal("TIME '23:59:00.5'", Literal("TIME WITHOUT TIME ZONE", fraction));
-            Assert.Equal("TIME '10:05:30'::TIMETZ", Literal("TIMETZ", whole));
-            Assert.Equal("TIME '10:05:30'::TIMETZ", Literal("timetz", whole));
-            Assert.Equal("TIME '23:59:00.5'::TIMETZ", Literal("TIME WITH TIME ZONE", fraction));
-            Assert.Equal("'10:05:30.000000000'::TIME_NS", Literal("TIME_NS", whole));
-            Assert.Equal("'23:59:00.500000000'::TIME_NS", Literal("time_ns", fraction));
-        });
+                Assert.Equal("TIME '10:05:30'", Literal("TIME", whole));
+                Assert.Equal("TIME '10:05:30'", Literal("time", whole));
+                Assert.Equal("TIME '23:59:00.5'", Literal("TIME WITHOUT TIME ZONE", fraction));
+                Assert.Equal("TIME '10:05:30'::TIMETZ", Literal("TIMETZ", whole));
+                Assert.Equal("TIME '10:05:30'::TIMETZ", Literal("timetz", whole));
+                Assert.Equal("TIME '23:59:00.5'::TIMETZ", Literal("TIME WITH TIME ZONE", fraction));
+                Assert.Equal("'10:05:30.000000000'::TIME_NS", Literal("TIME_NS", whole));
+                Assert.Equal("'23:59:00.500000000'::TIME_NS", Literal("time_ns", fraction));
+            },
+            awayFromUtc: true);
 
 #if NET11_0_OR_GREATER
     [ConditionalTheory]
