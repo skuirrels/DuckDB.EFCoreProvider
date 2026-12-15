@@ -2,7 +2,7 @@
 
 All notable changes to `DuckDB.EFCoreProvider` are documented here. The package follows [semantic versioning](VERSIONING.md); the same notes ship in the NuGet package's release notes.
 
-## Unreleased
+## 1.36.3
 
 - Fix a `TimeOnly` constant compared with a `TIMETZ` column matching nothing when the DuckDB session `TimeZone` is
   not UTC. The session zone defaults to the machine's, so this affected any machine away from UTC. The constant was
