@@ -703,6 +703,54 @@ public sealed class QuackProfileTests : DuckDBTestBase
     }
 
     [QuackIntegrationFact]
+    public async Task Quack_bulk_insert_is_atomic_with_the_rest_of_the_callers_transaction()
+    {
+        await using var serverContext = new QuackContext(QuackServerOptions<QuackContext>());
+        await using var server = await StartIntegrationServerAsync(serverContext);
+
+        // The table exists before the client attaches, so typed chunks are available outside a transaction.
+        await serverContext.Database.ExecuteSqlRawAsync(
+            "CREATE SCHEMA analytics; CREATE TABLE analytics.schema_items(\"Id\" INTEGER PRIMARY KEY, \"Name\" VARCHAR NOT NULL);");
+        await using var client = new SchemaQuackContext(QuackClientOptions<SchemaQuackContext>());
+        await client.Database.OpenConnectionAsync();
+        Assert.True(SendsTypedChunks(client, "analytics", "schema_items"));
+
+        await WriteAsync(firstId: 1, commit: false);
+        Assert.Empty(await StoredIdsAsync());
+
+        await WriteAsync(firstId: 1, commit: true);
+        Assert.Equal(Enumerable.Range(1, 1503), await StoredIdsAsync());
+
+        // The connection returns to typed chunks once the transaction has ended.
+        Assert.True(SendsTypedChunks(client, "analytics", "schema_items"));
+        Assert.Equal(1, await client.BulkInsertAsync(SchemaItems(2000, 1)));
+        Assert.Equal(1504, (await StoredIdsAsync()).Count);
+
+        // Writes one row through SaveChanges on each side of the bulk insert, and one through an upsert.
+        async Task WriteAsync(int firstId, bool commit)
+        {
+            await using var transaction = await client.Database.BeginTransactionAsync();
+            Assert.Equal(
+                client.GetService<IDuckDBEngineCapabilities>().SupportsRemoteBulkInsertInTransaction,
+                SendsTypedChunks(client, "analytics", "schema_items"));
+            client.Items.AddRange(SchemaItems(firstId, 1));
+            await client.SaveChangesAsync();
+            Assert.Equal(1500, await client.BulkInsertAsync(SchemaItems(firstId + 1, 1500)));
+            Assert.Equal(1501, await client.Items.CountAsync());
+            Assert.Equal(1, await client.UpsertAsync(SchemaItems(firstId + 1501, 1).ToArray()));
+            client.Items.AddRange(SchemaItems(firstId + 1502, 1));
+            await client.SaveChangesAsync();
+            client.ChangeTracker.Clear();
+            await (commit ? transaction.CommitAsync() : transaction.RollbackAsync());
+        }
+
+        Task<List<int>> StoredIdsAsync()
+            => serverContext.Database
+                .SqlQueryRaw<int>("SELECT \"Id\" AS \"Value\" FROM analytics.schema_items ORDER BY \"Id\"")
+                .ToListAsync();
+    }
+
+    [QuackIntegrationFact]
     public async Task Quack_transaction_disposal_keeps_the_error_that_ended_the_remote_transaction()
     {
         await using var serverContext = new QuackContext(QuackServerOptions<QuackContext>());
@@ -787,8 +835,11 @@ public sealed class QuackProfileTests : DuckDBTestBase
     {
         var connection = Assert.IsType<QuackDbConnection>(context.Database.GetDbConnection());
         return QuackBulkInsertPlanner.CanSendTypedChunks(
-            DuckDBBulkInsertPlanner<object>.GetColumns(connection, table, schema, database: null),
-            QuackBulkInsertPlanner.GetAttachedColumns(connection, context.GetService<ISqlGenerationHelper>(), schema, table));
+            connection,
+            context.GetService<ISqlGenerationHelper>(),
+            schema,
+            table,
+            DuckDBBulkInsertPlanner<object>.GetColumns(connection, table, schema, database: null));
     }
 
     private static IEnumerable<SchemaQuackItem> SchemaItems(int firstId, int count)

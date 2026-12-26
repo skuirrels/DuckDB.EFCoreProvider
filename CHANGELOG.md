@@ -2,6 +2,46 @@
 
 All notable changes to `DuckDB.EFCoreProvider` are documented here. The package follows [semantic versioning](VERSIONING.md); the same notes ship in the NuGet package's release notes.
 
+## 1.37.0
+
+These packages still include DuckDB 1.5.6. The release prepares the provider for DuckDB 2.0 from the same source: it
+reads the version of the loaded native library once and uses 2.0 features only when that library is DuckDB 2.0 or
+later.
+
+### Added
+
+- `StorageCompatibilityVersion("v1.5.0")` sets the storage format of new native and encrypted database files, so that
+  files created by an application on DuckDB 2.0 can be opened by DuckDB 1.5. It is validated with the other options. A
+  native connection fails if its database instance was already opened with another version. Encrypted databases reject
+  versions below v1.5.0, which would downgrade DuckDB's encryption scheme.
+- `DuckLakeVersion("1.0")` selects the DuckLake specification of the primary catalog and every writable `AlsoAttach`
+  catalog. It requires DuckDB 2.0. On DuckDB 1.5, whose DuckLake extension cannot select a version, it fails when the
+  options are validated. Read-only and historical profiles cannot select one. It does not make a local metadata
+  file written by DuckDB 2.0 readable in DuckDB 1.5.
+
+### Changed
+
+- Database-first scaffolding now includes `UNIQUE` constraints, as unique indexes with EF's default names, because
+  DuckDB does not keep declared constraint names. Scaffolding an existing database again adds them to the model.
+- Identifiers that are keywords or function names in DuckDB 2.0 are now quoted: 230 names, in addition to every DuckDB
+  1.5 name. Generated SQL can contain more quoted names; results are unchanged.
+
+### On DuckDB 2.0 only
+
+- Migrations add required and defaulted columns and unique constraints in place, even when
+  `EnableMigrationTableRebuilds()` is on. A table rebuilt for another constraint change still absorbs the unique
+  constraint. `ADD UNIQUE` and required `ADD COLUMN` on a table referenced by another table's foreign key fail when
+  the migration is generated, naming the foreign key, instead of with DuckDB's `Dependency Error`.
+- Sequences restart with `SELECT setval(..., false)`. DuckDB has no `ALTER SEQUENCE ... RESTART`.
+- The migrations generator logs when it emits SQL that needs DuckDB 2.0.
+- `VIRTUAL` generated columns are scaffolded as computed columns. DuckDB 1.5 does not report them, so there the
+  expression is still scaffolded as a default.
+- `BulkInsert` over Quack works inside a transaction. It would fail with `cannot start a transaction within a
+  transaction` and end the caller's transaction, because the 2.0 Quack extension opens a remote transaction of its own
+  for typed chunks. The rows of such an insert, including every `BulkInsert` with `EnableRetryOnFailure()`, go as
+  `INSERT ... VALUES` statements instead. Inserts outside a transaction, and all inserts on DuckDB 1.5, keep the faster
+  typed-chunk route.
+
 ## 1.36.4
 
 - Fix `BulkInsert` over Quack for a table whose column default reads a sequence, such as a `UseAutoIncrement()` key.

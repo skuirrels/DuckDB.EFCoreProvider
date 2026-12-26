@@ -105,7 +105,8 @@ public sealed class DuckLakeDbContextOptionsBuilder
         {
             IsReadOnly = readOnly,
             CreateIfNotExists = readOnly ? false : options.CreateIfNotExists,
-            AutomaticMigration = readOnly ? false : options.AutomaticMigration
+            AutomaticMigration = readOnly ? false : options.AutomaticMigration,
+            DuckLakeVersion = readOnly ? null : options.DuckLakeVersion
         });
 
     /// <summary>Controls whether attaching may create a missing DuckLake. Enabled by default.</summary>
@@ -119,6 +120,41 @@ public sealed class DuckLakeDbContextOptionsBuilder
     /// <returns>This builder so that further configuration can be chained.</returns>
     public DuckLakeDbContextOptionsBuilder AutomaticMigration(bool automaticMigration = true)
         => WithOption(options => options with { AutomaticMigration = automaticMigration });
+
+    /// <summary>
+    ///     Selects the DuckLake specification version written when attaching creates a catalog, or when
+    ///     <see cref="AutomaticMigration" /> upgrades one. The version applies to the primary catalog and to every
+    ///     writable catalog added with <see cref="AlsoAttach" /> or <see cref="AlsoAttachNamedSecret" />.
+    /// </summary>
+    /// <remarks>
+    ///     <para>
+    ///         This option requires DuckDB 2.0 or later. The DuckLake extension paired with DuckDB 1.5 always writes
+    ///         specification 1.0, so setting a version there fails when the options are validated.
+    ///     </para>
+    ///     <para>
+    ///         DuckDB 2.0 creates catalogs with specification 1.1 by default, and an upgraded catalog cannot be
+    ///         downgraded. Set <c>"1.0"</c> to keep the older specification. That alone does not let DuckDB 1.5 open
+    ///         a catalog whose metadata is a local DuckDB file, because DuckDB 2.0 writes that file in a storage
+    ///         format that DuckDB 1.5 cannot read.
+    ///     </para>
+    ///     <para>
+    ///         Leave the version unset to use the extension default. Read-only and historical profiles cannot select
+    ///         a version.
+    ///     </para>
+    /// </remarks>
+    /// <param name="version">A writable DuckLake specification version, such as <c>1.0</c> or <c>1.1</c>.</param>
+    /// <returns>This builder so that further configuration can be chained.</returns>
+    public DuckLakeDbContextOptionsBuilder DuckLakeVersion(string version)
+    {
+        var normalized = DuckDBStorageVersions.NormalizeDuckLakeVersion(version, nameof(version));
+        return WithOption(options => options with
+        {
+            DuckLakeVersion = normalized,
+            AdditionalCatalogs = options.AdditionalCatalogs
+                .Select(catalog => catalog.IsReadOnly ? catalog : catalog with { DuckLakeVersion = normalized })
+                .ToArray()
+        });
+    }
 
     /// <summary>
     ///     Attaches the catalog at one committed snapshot. Queries through the resulting context use normal EF LINQ
@@ -135,7 +171,8 @@ public sealed class DuckLakeDbContextOptionsBuilder
             SnapshotTime = null,
             IsReadOnly = true,
             CreateIfNotExists = false,
-            AutomaticMigration = false
+            AutomaticMigration = false,
+            DuckLakeVersion = null
         });
     }
 
@@ -152,7 +189,8 @@ public sealed class DuckLakeDbContextOptionsBuilder
             SnapshotTime = timestamp,
             IsReadOnly = true,
             CreateIfNotExists = false,
-            AutomaticMigration = false
+            AutomaticMigration = false,
+            DuckLakeVersion = null
         });
 
     /// <summary>Adds another local DuckLake catalog to every connection created by this profile.</summary>
@@ -227,7 +265,7 @@ public sealed class DuckLakeDbContextOptionsBuilder
             AdditionalCatalogs =
             [
                 .. options.AdditionalCatalogs,
-                catalog
+                catalog.IsReadOnly ? catalog : catalog with { DuckLakeVersion = options.DuckLakeVersion }
             ]
         });
 

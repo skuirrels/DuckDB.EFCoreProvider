@@ -1,3 +1,4 @@
+using DuckDB.EFCoreProvider.Infrastructure.Internal;
 using DuckDB.EFCoreProvider.Storage.Internal;
 using DuckDB.NET.Data;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -10,6 +11,25 @@ internal static class QuackBulkInsertPlanner
     /// <summary>
     ///     Whether the rows can travel as typed chunks through the attached catalog. Otherwise the insert has to be sent
     ///     as SQL for the server to bind.
+    /// </summary>
+    internal static bool CanSendTypedChunks(
+        QuackDbConnection connection,
+        ISqlGenerationHelper sqlGenerationHelper,
+        string schema,
+        string table,
+        IReadOnlyList<(string Name, string? Default)> serverColumns)
+        => CanUseAttachedCatalog(connection.EngineCapabilities, connection.HasActiveTransaction)
+            && !serverColumns.Any(column => ReadsSequence(column.Default))
+            && CanSendTypedChunks(serverColumns, GetAttachedColumns(connection, sqlGenerationHelper, schema, table));
+
+    /// <summary>
+    ///     Whether a statement against the attached catalog runs in the caller's transaction, if there is one.
+    /// </summary>
+    internal static bool CanUseAttachedCatalog(IDuckDBEngineCapabilities capabilities, bool hasActiveTransaction)
+        => !hasActiveTransaction || capabilities.SupportsRemoteBulkInsertInTransaction;
+
+    /// <summary>
+    ///     Whether the attached catalog describes the server's table well enough to send typed chunks for it.
     /// </summary>
     /// <remarks>
     ///     The attached catalog is the server's catalog as it was when the connection attached. DuckDB binds the insert

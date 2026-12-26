@@ -82,6 +82,14 @@ options.UseEncryptedDuckDB(
     encrypted => encrypted.CatalogName("vault").ReadOnly());
 ```
 
+## Storage format and DuckDB versions
+
+Each DuckDB generation writes new encrypted files in its own storage format by default: v1.5.0 on DuckDB 1.5 and v2.0.0
+on DuckDB 2.0. DuckDB 1.5 cannot open the 2.0 format, so set `StorageCompatibilityVersion("v1.5.0")` when both must
+open the file. The provider renders it as `STORAGE_VERSION` on the encrypted `ATTACH` and rejects versions below
+`"v1.5.0"` during options validation. DuckDB would otherwise fall back to its legacy encryption scheme for v1.4.x
+without any error, and reject anything older.
+
 ## Key handling
 
 The key is supplied as a `Func<string>` that the provider invokes when it attaches the database — and again when

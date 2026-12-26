@@ -122,6 +122,12 @@ public interface IDuckDBEngineCapabilities
     /// <summary>Whether the remote transport supports typed chunk append.</summary>
     bool SupportsRemoteBulkInsert => false;
 
+    /// <summary>
+    ///     Whether typed chunks can join a transaction that is already open in the remote session. The Quack client
+    ///     extension of DuckDB 2.0 opens a remote transaction of its own for them, and that failure ends the open one.
+    /// </summary>
+    bool SupportsRemoteBulkInsertInTransaction => false;
+
     /// <summary>Whether one provider command can expose result sets from multiple SQL statements.</summary>
     bool SupportsMultipleStatementsPerCommand => true;
 
@@ -136,6 +142,25 @@ public interface IDuckDBEngineCapabilities
     ///     independent of the caller's transaction.
     /// </summary>
     bool SupportsHiLoKeyGeneration => !SupportsRemoteCommandExecution;
+
+    /// <summary>
+    ///     Whether <c>ALTER TABLE ... ADD COLUMN</c> accepts <c>NOT NULL</c>, <c>DEFAULT</c> and <c>UNIQUE</c>
+    ///     column constraints. DuckDB still rejects <c>NOT NULL</c> and <c>UNIQUE</c> column additions on a table
+    ///     that another table references through a foreign key.
+    /// </summary>
+    bool SupportsAddColumnConstraints => false;
+
+    /// <summary>
+    ///     Whether <c>ALTER TABLE ... ADD CONSTRAINT ... UNIQUE (...)</c> adds a unique constraint in place. DuckDB
+    ///     still rejects it on a table that another table references through a foreign key.
+    /// </summary>
+    bool SupportsAddUniqueConstraint => false;
+
+    /// <summary>Whether a sequence can be repositioned with <c>setval(...)</c>.</summary>
+    bool SupportsSequenceSetValue => false;
+
+    /// <summary>Whether the DuckLake extension accepts <c>DUCKLAKE_VERSION</c> when it attaches a catalog.</summary>
+    bool SupportsDuckLakeVersionSelection => false;
 
     DuckDBUpsertStrategy UpsertStrategy { get; }
 }

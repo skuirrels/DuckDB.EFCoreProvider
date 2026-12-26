@@ -373,10 +373,7 @@ public static class DuckDBBulkExtensions
     {
         // The plan is cached, so the server's columns are read again for each call.
         var serverColumns = DuckDBBulkInsertPlanner<TEntity>.GetColumns(connection, plan.Table, plan.Schema, database: null);
-        var attachedColumns = serverColumns.Any(column => QuackBulkInsertPlanner.ReadsSequence(column.Default))
-            ? null
-            : QuackBulkInsertPlanner.GetAttachedColumns(connection, sqlGenerationHelper, plan.Schema, plan.Table);
-        return QuackBulkInsertPlanner.CanSendTypedChunks(serverColumns, attachedColumns)
+        return QuackBulkInsertPlanner.CanSendTypedChunks(connection, sqlGenerationHelper, plan.Schema, plan.Table, serverColumns)
             ? AppendThroughAttachedCatalog(connection, plan, entities, sqlGenerationHelper)
             : InsertRemoteValues(connection, plan, entities, sqlGenerationHelper, cancellationToken);
     }

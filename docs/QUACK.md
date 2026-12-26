@@ -3,7 +3,7 @@
 The provider can opt a `DbContext` into DuckDB's experimental Quack client/server protocol. Existing `UseDuckDB`
 and `UseDuckLake` contexts do not load Quack, create a transport adapter, or enter a remote branch.
 
-Quack remains experimental in DuckDB 1.5.x. Its protocol and extension surface may change before DuckDB 2.0, so
+Quack remains experimental in DuckDB 1.5.x. Its protocol and extension surface may change between DuckDB releases, so
 deploy this profile behind an application feature flag and pin the DuckDB and Quack versions together.
 
 ## Start a provider-managed server
@@ -80,6 +80,11 @@ was created or altered after the connection opened, or when a column default rea
 rows as `INSERT ... VALUES` statements instead and the server binds them. This is slower for large inputs: 100,000 rows
 of two columns took about 0.6 s instead of 0.1 s against a local server. An input of more than 1,000 rows then takes
 several statements, which run in one remote transaction unless the caller already has one open.
+
+On a client that runs DuckDB 2.0, the provider also uses `INSERT ... VALUES` whenever a transaction is open, including
+the one that `EnableRetryOnFailure()` opens around each `BulkInsert`. The Quack extension of that release opens a remote
+transaction of its own for typed chunks, which fails inside the open one. For a large load, call `BulkInsert` outside a
+transaction to keep the typed-chunk route; a single call is still all-or-nothing.
 
 `Upsert` does not require the client to know whether a row is new. It renders provider-converted values into a uniquely
 named server staging table and executes `INSERT ... ON CONFLICT` on the server. The server therefore owns conflict
