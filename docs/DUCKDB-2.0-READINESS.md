@@ -281,6 +281,27 @@ Per-statement work (`SaveChanges`, single-row updates and small queries) is abou
 appender path and large reads are close to 1.5.6. `EnableBulkInsertBatching()`, `EnableBulkUpdateBatching()`,
 `EnableBulkDeleteBatching()` and `BulkInsert`/`Upsert` reduce the number of statements and so limit the regression.
 
+## Update after merging v1.36.4 (26 December 2026)
+
+The branch now contains `main` at v1.36.4: the 1.5.8 driver, the split-query fix (S11) and the Quack bulk insert fixes.
+The full project was run in repository clones, so the design-time and NativeAOT tests find their projects. For 2.0.1,
+the official `libduckdb.dylib` (macOS arm64) replaced the packaged one under the 1.5.8 driver.
+
+| Run | Passed | Failed | Skipped |
+|---|---:|---:|---:|
+| Full project, packaged 1.5.6 engine, net10.0 | 22,217 | 0 | 4,142 |
+| Full project, packaged 1.5.6 engine, net11.0 | 22,768 | 0 | 4,141 |
+| Full project, native 2.0.1, net10.0 | 22,217 | 0 | 4,142 |
+| Full project, native 2.0.1, net11.0 | 22,768 | 0 | 4,141 |
+
+Normal runs skip the live Quack tests. They were run separately on both frameworks, each engine with its published
+Quack extension:
+
+- On 2.0.1, all 33 `QuackProfileTests` pass, with X7 fixed.
+- On 1.5.6, 32 of 33 pass. `Quack_profile_round_trips_ef_commands_transactions_bulk_and_upsert` fails because that
+  extension cannot attach a catalog with foreign keys until it includes
+  [duckdb-quack #248](https://github.com/duckdb/duckdb-quack/pull/248).
+
 ## Recommended plan
 
 Each phase keeps 1.5.x behaviour intact until the 2.0 driver ships, and branches on
