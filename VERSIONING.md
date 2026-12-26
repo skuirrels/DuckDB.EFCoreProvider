@@ -27,6 +27,26 @@ The supported surface is the API a host application uses directly:
 - Generated SQL text. SQL shape may change between any versions as translations improve; only observable
   query *results* are treated as behaviour.
 
+## Release lines
+
+Provider 1.x and 2.x are maintained side by side, one line for each DuckDB major version.
+
+| Branch | Packages | Bundled DuckDB |
+|---|---|---|
+| `main` | None; shared development for both lines | 1.5, until a 2.0 driver is adopted |
+| `release/1.x` | `1.*`, for EF10 and EF11 | 1.5 |
+| `release/2.x` | `2.*`, for EF10 and EF11 | 2.0 |
+
+- Features and fixes land on `main` first, then reach each line by a pull request that cherry-picks them with
+  `git cherry-pick -x`. A change that only concerns one DuckDB version may go straight to its release branch.
+- Every 1.x feature must also exist in 2.x. Shared source keeps working on both engines through
+  `IDuckDBEngineCapabilities`, so the lines differ only in their driver, version, validation baselines and release notes.
+- Prepare each release on its release branch and tag it there. Copy its changelog entry to `main`.
+- Once 2.x is stable, publish 1.x GitHub releases with `--latest=false`.
+- `release/2.x` starts from `v1.37.0` and cannot publish yet. Its first release needs a `Skuirrels.DuckDB.NET.Data.Full`
+  package that bundles DuckDB 2.0.1 and includes the changes from driver 1.5.8. Until its version is raised to 2.0.0,
+  the publish workflow rejects a `v2.0.0` tag.
+
 ## EF Core alignment
 
 - Develop features once in shared source and run tests against both EF versions. EF-specific API adapters
