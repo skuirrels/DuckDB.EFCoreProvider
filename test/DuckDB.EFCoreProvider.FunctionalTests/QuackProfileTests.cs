@@ -138,11 +138,14 @@ public sealed class QuackProfileTests : DuckDBTestBase
         await using var client = new QuackContext(clientOptions);
 
         Assert.True(await client.Database.EnsureCreatedAsync());
-        Assert.Equal(
-            1,
-            await serverContext.Database.SqlQueryRaw<long>(
-                    "SELECT count(*) AS Value FROM duckdb_constraints() WHERE constraint_type = 'FOREIGN KEY'")
-                .SingleAsync());
+
+        // Without a physical foreign key every published extension can attach the catalog. The enforced
+        // relationship is covered by Quack_fresh_client_attaches_and_enforces_physical_foreign_keys.
+        await serverContext.Database.ExecuteSqlRawAsync(
+            """
+            CREATE TABLE "Parents"("Id" INTEGER PRIMARY KEY, "Name" VARCHAR NOT NULL);
+            CREATE TABLE "Children"("Id" INTEGER PRIMARY KEY, "ParentId" INTEGER NOT NULL, "Value" VARCHAR NOT NULL);
+            """);
 
         client.Items.Add(new QuackItem { Id = 1, Name = "created" });
         Assert.Equal(1, await client.SaveChangesAsync());
@@ -252,15 +255,6 @@ public sealed class QuackProfileTests : DuckDBTestBase
             .Include(value => value.Children)
             .SingleAsync(value => value.Id == 1);
         Assert.Equal(["first", "second"], included.Children.OrderBy(value => value.Id).Select(value => value.Value));
-
-        // Regression coverage for duckdb-quack#248: a fresh client must import the catalog without disabling its FK.
-        await using (var constraintClient = new QuackContext(clientOptions))
-        {
-            constraintClient.Children.Add(new QuackChild { Id = 3, ParentId = 999, Value = "orphan" });
-            var exception = await Assert.ThrowsAsync<DbUpdateException>(() => constraintClient.SaveChangesAsync());
-            Assert.Contains("foreign key", exception.ToString(), StringComparison.OrdinalIgnoreCase);
-        }
-        Assert.False(await client.Children.AnyAsync(child => child.Id == 3));
 
         var raw = await client.Items
             .FromSql($"SELECT * FROM \"Items\" WHERE \"Id\" = {3}")
@@ -405,6 +399,72 @@ public sealed class QuackProfileTests : DuckDBTestBase
         var diagnostics = await client.Database.GetQuackDiagnosticsAsync();
         Assert.NotNull(diagnostics.Identity);
         Assert.True(diagnostics.RoundTripLatency >= TimeSpan.Zero);
+    }
+
+    [QuackForeignKeyFact]
+    public async Task Quack_fresh_client_attaches_and_enforces_physical_foreign_keys()
+    {
+        await using var serverContext = new QuackForeignKeyContext(QuackServerOptions<QuackForeignKeyContext>());
+        await using var server = await StartIntegrationServerAsync(serverContext);
+        var clientOptions = QuackClientOptions<QuackForeignKeyContext>();
+        await using var client = new QuackForeignKeyContext(clientOptions);
+
+        Assert.True(await client.Database.EnsureCreatedAsync());
+        Assert.Equal(
+            1,
+            await serverContext.Database.SqlQueryRaw<long>(
+                    "SELECT count(*) AS Value FROM duckdb_constraints() WHERE constraint_type = 'FOREIGN KEY'")
+                .SingleAsync());
+
+        client.Parents.Add(new QuackParent
+        {
+            Id = 1,
+            Name = "parent",
+            Children =
+            [
+                new QuackChild { Id = 1, Value = "first" },
+                new QuackChild { Id = 2, Value = "second" }
+            ]
+        });
+        Assert.Equal(3, await client.SaveChangesAsync());
+        client.ChangeTracker.Clear();
+        var included = await client.Parents
+            .AsNoTracking()
+            .AsSplitQuery()
+            .Include(value => value.Children)
+            .SingleAsync(value => value.Id == 1);
+        Assert.Equal(["first", "second"], included.Children.OrderBy(value => value.Id).Select(value => value.Value));
+
+        // Regression coverage for duckdb-quack#248: a fresh client must import the catalog without disabling its FK.
+        await using (var constraintClient = new QuackForeignKeyContext(clientOptions))
+        {
+            constraintClient.Children.Add(new QuackChild { Id = 3, ParentId = 999, Value = "orphan" });
+            var exception = await Assert.ThrowsAsync<DbUpdateException>(() => constraintClient.SaveChangesAsync());
+            Assert.Contains("foreign key", exception.ToString(), StringComparison.OrdinalIgnoreCase);
+        }
+        Assert.False(await client.Children.AnyAsync(child => child.Id == 3));
+
+        await using (var batchingClient = new QuackForeignKeyContext(
+                         new DbContextOptionsBuilder<QuackForeignKeyContext>(clientOptions)
+                             .UseDuckDB(duckDb => duckDb
+                                 .EnableBulkInsertBatching()
+                                 .EnableBulkUpdateBatching()
+                                 .EnableBulkDeleteBatching())
+                             .Options))
+        {
+            var second = new QuackParent { Id = 2, Name = "batch-parent-two" };
+            var third = new QuackParent { Id = 3, Name = "batch-parent-three" };
+            batchingClient.Parents.AddRange(second, third);
+            Assert.Equal(2, await batchingClient.SaveChangesAsync());
+            second.Name = "batch-parent-two-updated";
+            third.Name = "batch-parent-three-updated";
+            Assert.Equal(2, await batchingClient.SaveChangesAsync());
+            batchingClient.Parents.RemoveRange(second, third);
+            Assert.Equal(2, await batchingClient.SaveChangesAsync());
+        }
+
+        Assert.Equal(1, await client.Children.Where(child => child.ParentId == 1 && child.Id == 2).ExecuteDeleteAsync());
+        Assert.Equal([1], await client.Parents.Select(parent => parent.Id).ToListAsync());
     }
 
     [QuackIntegrationFact]
@@ -1139,23 +1199,40 @@ public sealed class QuackProfileTests : DuckDBTestBase
                     .HasDefaultValueSql("current_timestamp");
             });
 
-            modelBuilder.Entity<QuackParent>(entity =>
-            {
-                entity.HasKey(value => value.Id);
-                entity.Property(value => value.Id).ValueGeneratedNever();
-                entity.Property(value => value.Name).IsRequired();
-                entity.HasMany(value => value.Children)
-                    .WithOne()
-                    .HasForeignKey(value => value.ParentId);
-            });
-
-            modelBuilder.Entity<QuackChild>(entity =>
-            {
-                entity.HasKey(value => value.Id);
-                entity.Property(value => value.Id).ValueGeneratedNever();
-                entity.Property(value => value.Value).IsRequired();
-            });
+            // EnsureCreated would add a physical foreign key, so the test that uses these tables creates them itself.
+            ConfigureRelationship(modelBuilder);
+            modelBuilder.Entity<QuackParent>().ToTable("Parents", table => table.ExcludeFromMigrations());
+            modelBuilder.Entity<QuackChild>().ToTable("Children", table => table.ExcludeFromMigrations());
         }
+    }
+
+    private sealed class QuackForeignKeyContext(DbContextOptions<QuackForeignKeyContext> options) : DbContext(options)
+    {
+        public DbSet<QuackParent> Parents => Set<QuackParent>();
+        public DbSet<QuackChild> Children => Set<QuackChild>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => ConfigureRelationship(modelBuilder);
+    }
+
+    private static void ConfigureRelationship(ModelBuilder modelBuilder)
+    {
+        modelBuilder.Entity<QuackParent>(entity =>
+        {
+            entity.HasKey(value => value.Id);
+            entity.Property(value => value.Id).ValueGeneratedNever();
+            entity.Property(value => value.Name).IsRequired();
+            entity.HasMany(value => value.Children)
+                .WithOne()
+                .HasForeignKey(value => value.ParentId);
+        });
+
+        modelBuilder.Entity<QuackChild>(entity =>
+        {
+            entity.HasKey(value => value.Id);
+            entity.Property(value => value.Id).ValueGeneratedNever();
+            entity.Property(value => value.Value).IsRequired();
+        });
     }
 
     private sealed class QuackDimensionContext(DbContextOptions<QuackDimensionContext> options) : DbContext(options)
@@ -1298,14 +1375,60 @@ public sealed class QuackProfileTests : DuckDBTestBase
 
 }
 
-public sealed class QuackIntegrationFactAttribute : FactAttribute
+/// <summary>
+///     Runs only when <c>DUCKDB_QUACK_EXTENSION_PATH</c> is set. A path that does not exist fails the tests instead of
+///     skipping them, so a broken CI setup cannot pass.
+/// </summary>
+public class QuackIntegrationFactAttribute : FactAttribute
 {
     public QuackIntegrationFactAttribute()
     {
-        if (Environment.GetEnvironmentVariable("DUCKDB_QUACK_EXTENSION_PATH") is not { Length: > 0 } path
-            || !File.Exists(path))
+        if (string.IsNullOrEmpty(ExtensionPath))
         {
             Skip = "Set DUCKDB_QUACK_EXTENSION_PATH to a Quack extension built for the pinned DuckDB runtime.";
+        }
+    }
+
+    protected static string? ExtensionPath
+        => Environment.GetEnvironmentVariable("DUCKDB_QUACK_EXTENSION_PATH");
+}
+
+/// <summary>
+///     Skips on published Quack builds that cannot attach a catalog containing physical foreign keys, which
+///     duckdb-quack PR #248 fixes. Builds are listed by exact version, so the test runs on every other build, and
+///     fails there if the fix is missing.
+/// </summary>
+public sealed class QuackForeignKeyFactAttribute : QuackIntegrationFactAttribute
+{
+    // The build published for DuckDB 1.5.6 on 27 September 2026.
+    private static readonly string[] BuildsWithoutForeignKeyAttach = ["7e80f7f"];
+
+    private static readonly Lazy<string?> ExtensionVersion = new(ReadExtensionVersion);
+
+    public QuackForeignKeyFactAttribute()
+    {
+        if (Skip is null && BuildsWithoutForeignKeyAttach.Contains(ExtensionVersion.Value))
+        {
+            Skip = $"Quack build {ExtensionVersion.Value} cannot attach a catalog with physical foreign keys. "
+                + "duckdb-quack PR #248 fixes this and is not in that build.";
+        }
+    }
+
+    private static string? ReadExtensionVersion()
+    {
+        try
+        {
+            using var connection = new DuckDBConnection("Data Source=:memory:;allow_unsigned_extensions=true");
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = $"LOAD '{ExtensionPath!.Replace("'", "''")}'; "
+                + "SELECT extension_version FROM duckdb_extensions() WHERE extension_name = 'quack'";
+            return command.ExecuteScalar() as string;
+        }
+        catch (DuckDBException)
+        {
+            // Let the test run and report why the extension does not load.
+            return null;
         }
     }
 }

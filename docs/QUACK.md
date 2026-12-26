@@ -52,12 +52,13 @@ Quack exposes one result stream for each submitted command. SaveChanges therefor
 or deletes into one set-based statement and splits incompatible command shapes before execution so generated values
 and concurrency results remain aligned with their EF entries.
 
-Supported and live-tested in the opt-in integration gate:
+Supported and live-tested, with the CI coverage described under [Live tests and CI](#live-tests-and-ci):
 
 - LINQ queries and projections;
 - tracked inserts, updates, deletes, and affected-row concurrency results;
 - remote schema provisioning through `EnsureCreated` (database deletion remains server-owned);
-- physical foreign-key enforcement and fresh-client import when using duckdb-quack PR #248 (`f5c04bb`) or later;
+- physical foreign-key enforcement and fresh-client import when using duckdb-quack PR #248 (`f5c04bb`) or later
+  (skipped in CI on the published 1.5.6 build, which lacks it);
 - sequence-generated keys, literal/SQL/UUID defaults, computed columns, and generated-value propagation;
 - optional SaveChanges insert/update/delete batching;
 - relationships, `Include`, split queries, raw/interpolated SQL, and optimistic concurrency;
@@ -118,6 +119,26 @@ protocol log entries when logging is enabled. Diagnostic rows are represented as
 columns can evolve without silently mis-mapping a positional record. Provider lifecycle events are exposed through
 `DuckDBEventId.QuackServer*` and `DuckDBEventId.QuackDiagnostics*`.
 
+## Live tests and CI
+
+The `Quack live client and server` CI job runs the whole `QuackProfileTests` class on net10.0 and net11.0. The live
+tests start a server and connect clients to it over loopback, against the Quack extension DuckDB publishes for the
+native version the driver bundles. The provider's own driver installs that extension, so the job tests whichever DuckDB
+version a provider release line references, without a version to edit.
+
+One live test depends on the build. `Quack_fresh_client_attaches_and_enforces_physical_foreign_keys` needs duckdb-quack
+PR #248, which the build published for DuckDB 1.5.6 (`7e80f7f`) does not have. The skip names that exact build, so the
+test runs on every other one, and fails if the fix is missing from it. The other live tests cover relationships on
+tables without a physical foreign key.
+
+CI does not cover TLS, a non-loopback server, custom authorization policies, or platforms other than Linux x64. The
+other CI jobs skip the live tests, because `DUCKDB_QUACK_EXTENSION_PATH` is not set there.
+
+Run the same suite locally with `scripts/test-quack.sh`. It downloads the published extension into a temporary directory
+and runs the frameworks one after the other, because the tests share port 19494. Set `DUCKDB_QUACK_TEST_PORT` to use
+another port, or `DUCKDB_QUACK_EXTENSION_PATH` to test another build. A path that does not exist fails the live tests
+rather than skipping them.
+
 ## Current boundaries
 
 - Remote `EnsureCreated` provisions an empty server database through the stateful Quack session. `EnsureDeleted` and
@@ -128,8 +149,8 @@ columns can evolve without silently mis-mapping a positional record. Provider li
   query.
 - Fresh-client import of a catalog containing physical foreign keys requires
   [duckdb-quack PR #248](https://github.com/duckdb/duckdb-quack/pull/248) (`f5c04bb`) or a later build until that fix is
-  released. The provider integration gate verifies both fresh attachment and continued server-side FK enforcement
-  against that commit. With an older stock extension, expose tables without physical foreign keys; EF relationships,
+  released. The live tests verify both fresh attachment and continued server-side FK enforcement, but skip that test on
+  the published 1.5.6 build. With an older stock extension, expose tables without physical foreign keys; EF relationships,
   navigations, fix-up, `Include`, and split queries remain supported.
 - `ConfigureConnection(Action<DuckDBConnection>)` cannot be used by a `UseQuack` client. Configure secrets and
   server-side extensions on the server.
