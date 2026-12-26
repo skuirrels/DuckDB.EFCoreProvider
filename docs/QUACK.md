@@ -73,6 +73,13 @@ Supported and live-tested in the opt-in integration gate:
 `BulkInsert` preserves the appender fast path. The client appends into a local temporary table, then Quack sends the
 typed chunks to the remote target in one set-based insert.
 
+That route relies on the catalog as it was when the connection attached, and the chunks are sent by position. Before
+each insert the provider therefore compares the attached columns with the server's. When they differ, because the table
+was created or altered after the connection opened, or when a column default reads a sequence, the provider sends the
+rows as `INSERT ... VALUES` statements instead and the server binds them. This is slower for large inputs: 100,000 rows
+of two columns took about 0.6 s instead of 0.1 s against a local server. An input of more than 1,000 rows then takes
+several statements, which run in one remote transaction unless the caller already has one open.
+
 `Upsert` does not require the client to know whether a row is new. It renders provider-converted values into a uniquely
 named server staging table and executes `INSERT ... ON CONFLICT` on the server. The server therefore owns conflict
 detection and the insert-versus-update decision. Staging tables are created only when the input has rows and are dropped

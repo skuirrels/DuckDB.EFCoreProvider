@@ -33,6 +33,8 @@ internal sealed class QuackDbConnection : DbConnection
 
     internal IDuckDBEngineCapabilities EngineCapabilities { get; }
 
+    internal bool HasActiveTransaction => _transaction is not null;
+
     [AllowNull]
     public override string ConnectionString
     {
@@ -204,6 +206,11 @@ internal sealed class QuackDbConnection : DbConnection
             {
                 ExecuteRemoteControl("ROLLBACK;");
             }
+            catch (DuckDBException exception) when (IsTransactionAlreadyEnded(exception))
+            {
+                // The statement that failed has already ended the remote transaction, so there is nothing to undo.
+                // Throwing here would replace that statement's error with this one.
+            }
             finally
             {
                 _transaction = null;
@@ -219,12 +226,20 @@ internal sealed class QuackDbConnection : DbConnection
             {
                 await ExecuteRemoteControlAsync("ROLLBACK;", CancellationToken.None).ConfigureAwait(false);
             }
+            catch (DuckDBException exception) when (IsTransactionAlreadyEnded(exception))
+            {
+                // See ReleaseTransaction.
+            }
             finally
             {
                 _transaction = null;
             }
         }
     }
+
+    // Only disposal ignores this error. An explicit Commit or Rollback still reports that its transaction was lost.
+    internal static bool IsTransactionAlreadyEnded(Exception exception)
+        => exception.Message.Contains("cannot rollback - no transaction is active", StringComparison.Ordinal);
 
     internal void ValidateCommandTransaction(DbTransaction? transaction)
     {

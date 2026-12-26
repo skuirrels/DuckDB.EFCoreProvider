@@ -2,6 +2,7 @@
 using DuckDB.NET.Data;
 using Microsoft.EntityFrameworkCore.Storage;
 using System.Data.Common;
+using System.Globalization;
 
 namespace DuckDB.EFCoreProvider.Storage.Internal;
 
@@ -30,6 +31,16 @@ public class DuckDBDoubleTypeMapping : DoubleTypeMapping
     protected override RelationalTypeMapping Clone(RelationalTypeMappingParameters parameters)
     {
         return new DuckDBDoubleTypeMapping(parameters);
+    }
+
+    /// <inheritdoc />
+    protected override string GenerateNonNullSqlLiteral(object value)
+    {
+        // DuckDB reads a bare NaN or Infinity as a column name.
+        var number = Convert.ToDouble(value, CultureInfo.InvariantCulture);
+        return double.IsFinite(number)
+            ? base.GenerateNonNullSqlLiteral(value)
+            : $"'{number.ToString(CultureInfo.InvariantCulture)}'::DOUBLE";
     }
 
     /// <inheritdoc />

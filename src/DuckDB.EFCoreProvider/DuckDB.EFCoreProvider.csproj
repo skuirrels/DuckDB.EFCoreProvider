@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Version>1.36.3</Version>
+    <Version>1.36.4</Version>
     <PackageVersion>$(Version)</PackageVersion>
     <PackageId>DuckDB.EFCoreProvider</PackageId>
     <PackageId Condition="'$(DuckDBIsEF11)' == 'true'">DuckDB.EFCoreProvider.EF11</PackageId>
-    <FileVersion>1.36.3.0</FileVersion>
+    <FileVersion>1.36.4.0</FileVersion>
     <Authors>skuirrels</Authors>
     <Description>DuckDB, DuckLake and Parquet provider for Entity Framework Core 10, for analytics at cloud scale. Targets .NET 10 and also runs on .NET 11. For EF Core 11, use DuckDB.EFCoreProvider.EF11.</Description>
     <Description Condition="'$(DuckDBIsEF11)' == 'true'">DuckDB, DuckLake and Parquet provider for Entity Framework Core 11, for analytics at cloud scale. Targets .NET 11. For EF Core 10, use DuckDB.EFCoreProvider.</Description>
@@ -24,9 +24,15 @@
     <NoWarn>$(NoWarn);EF1001;EF9100;CS1591</NoWarn>
     <IsPackable>true</IsPackable>
     <!-- Compare the packed public API against the last published release (see Directory.Build.props). -->
-    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' != 'true'">1.36.2</PackageValidationBaselineVersion>
-    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' == 'true'">1.36.2</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' != 'true'">1.36.3</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' == 'true'">1.36.3</PackageValidationBaselineVersion>
     <PackageReleaseNotes>
+1.36.4 (EF10 and EF11)
+- Fix BulkInsert over Quack for a table whose column default reads a sequence, such as a UseAutoIncrement() key. It failed with "Sequence with name ... does not exist". The rows of such a table are now sent as INSERT ... VALUES statements that the server binds, in one transaction when there is more than one.
+- Fix BulkInsert over Quack for a table that changed on the server after the client's connection opened. If its columns had been recreated in another order, values were stored in the wrong columns with no error; a new table, or an added or dropped column, made the insert fail. The provider now compares the columns before each insert. Unchanged tables without a sequence default keep the faster typed-chunk route.
+- Disposing a Quack transaction that the server has already ended no longer replaces the error that ended it with "cannot rollback - no transaction is active".
+- Fix double and float constants that are NaN or infinite, which were written without quotes and read by DuckDB as a column name.
+
 1.36.3 (EF10 and EF11)
 - Fix a TimeOnly constant compared with a TIMETZ column matching nothing when the DuckDB session TimeZone is not UTC, which by default means any machine away from UTC. The constant was written as TIMETZ '23:59:00', which DuckDB 1.5 reads at the session's offset, while a parameter is stored at +00. It is now written as TIME '23:59:00'::TIMETZ, the value a parameter produces.
 - Upgrade note: earlier versions wrote migration seed data and native column defaults the same way, so on a machine away from UTC those values hold the session's offset and equal neither a constant nor a parameter. UPDATE t SET c = c::TIME::TIMETZ keeps the clock time and resets the offset.
