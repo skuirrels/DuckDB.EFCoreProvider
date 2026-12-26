@@ -43,6 +43,7 @@ scripts/test-suite.sh all
 scripts/test-suite.sh compatibility
 scripts/test-suite.sh full-project
 scripts/test-ducklake-external.sh
+scripts/test-quack.sh
 ```
 
 Install the .NET 11 SDK and .NET 10 runtime. Both targets run by default; use
@@ -58,6 +59,7 @@ Minimum expectations:
 - Run `scripts/test-ducklake-external.sh` for DuckLake connection, secret, catalog-lifecycle, or remote-storage changes. It starts isolated PostgreSQL and MinIO containers, runs the complete DuckLake suite including the named-secret integration test, and removes the containers and volumes afterward.
   The compose file pins CI images by default; local mirrors can be selected with `DUCKLAKE_POSTGRES_IMAGE`,
   `DUCKLAKE_MINIO_IMAGE`, and `DUCKLAKE_MINIO_MC_IMAGE`.
+- Run `scripts/test-quack.sh` for Quack changes. It runs the live client/server tests, which the other suites skip, against the published Quack extension.
 - Add focused tests for every bug fix and every new supported behaviour.
 - Keep skipped tests intentional and provider-specific; do not hide failures by broad skip changes.
 

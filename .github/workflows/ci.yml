@@ -81,6 +81,34 @@ jobs:
     - name: Run DuckLake external integration suite
       run: scripts/test-ducklake-external.sh --verbosity normal
 
+  quack:
+    name: Quack live client and server
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        framework: [net10.0, net11.0]
+    timeout-minutes: 15
+
+    env:
+      DOTNET_SYSTEM_CONSOLE_ALLOW_ANSI_COLOR_REDIRECTION: "1"
+      TERM: xterm
+      DUCKDB_TEST_FRAMEWORK: ${{ matrix.framework }}
+
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@v5
+      with:
+        dotnet-version: |
+          10.0.x
+          11.0.x
+
+    # Each matrix entry has its own runner, so the two frameworks never share the tests' port.
+    - name: Run Quack profile tests against the published extension
+      run: scripts/test-quack.sh --verbosity normal
+
   tiered-storage-local:
     name: Tiered storage query and lifecycle matrix
     runs-on: ubuntu-latest
