@@ -69,6 +69,7 @@ Additional catalog options:
 |---|---|
 | `.ReadOnly()` | Attaches with `READ_ONLY`; creation and automatic catalog migration are disabled. |
 | `.AutomaticMigration()` | Allows DuckLake to upgrade an older metadata schema while attaching. Enable deliberately during a controlled deployment. |
+| `.DuckLakeVersion("1.0")` | Selects the DuckLake specification of catalogs that attaching creates or migrates. Requires DuckDB 2.0, where the default is 1.1; on DuckDB 1.5 the provider rejects the option. It does not make a local metadata file written by DuckDB 2.0 readable in DuckDB 1.5. |
 | `.DataPath(path, overrideForCurrentConnection: true)` | Uses a different data path for every connection created by this profile without changing the path stored in DuckLake metadata. Other clients continue to use the persisted path, so this is not a catalog-relocation mechanism. |
 | `.CreateIfNotExists(false)` | Fails attachment if the catalog does not exist. Recommended after provisioning. |
 

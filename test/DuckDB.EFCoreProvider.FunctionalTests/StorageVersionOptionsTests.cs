@@ -5,6 +5,7 @@ using DuckDB.EFCoreProvider.Storage.Internal;
 using DuckDB.NET.Data;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.TestUtilities;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -84,8 +85,12 @@ public sealed class StorageVersionOptionsTests : DuckDBTestBase
             .Options;
 
         var validation = Assert.Throws<InvalidOperationException>(() => Validate(options));
-        using var context = new VersionContext(options);
-        var connection = Assert.Throws<InvalidOperationException>(() => context.Database.GetDbConnection());
+        // EF validates in the context constructor when it has no matching internal service provider yet.
+        var connection = Assert.Throws<InvalidOperationException>(() =>
+        {
+            using var context = new VersionContext(options);
+            context.Database.GetDbConnection();
+        });
 
         Assert.Contains("conflicts with", validation.Message);
         Assert.Contains("conflicts with", connection.Message);
@@ -235,8 +240,7 @@ public sealed class StorageVersionOptionsTests : DuckDBTestBase
                     path,
                     () => "correct horse battery staple",
                     encrypted => encrypted.CatalogName("pinned_storage"),
-                    // v1.5.0 is the oldest format that keeps the current encryption scheme, and the default for
-                    // new encrypted files, so the file stays readable by DuckDB 1.5 on every engine.
+                    // v1.5.0 is the oldest format that keeps the current encryption scheme, and DuckDB 1.5 opens it.
                     duckdb => duckdb.StorageCompatibilityVersion(PinnedVersion))
                 .Options);
 
@@ -250,9 +254,129 @@ public sealed class StorageVersionOptionsTests : DuckDBTestBase
         }
     }
 
+    [ConditionalFact]
+    public void Encrypted_database_file_uses_the_engine_format_unless_pinned()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"ddbenc_default_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            using var context = new VersionContext(NewOptions()
+                .UseEncryptedDuckDB(
+                    Path.Combine(directory, "default.duckdb"),
+                    () => "correct horse battery staple",
+                    encrypted => encrypted.CatalogName("default_storage"))
+                .Options);
+
+            context.Database.EnsureCreated();
+
+            // DuckDB 1.5 cannot open the format that DuckDB 2.0 writes by default.
+            Assert.Contains(
+                DuckDBTestEngine.IsDuckDB20OrLater ? "storage_version=v2." : "storage_version=v1.5.0",
+                StorageTags(context, "default_storage"));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [ConditionalFact]
+    public void Encrypted_database_rejects_older_storage_versions_after_a_valid_context_was_created()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"ddbenc_reject_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            // EF validates options only when it builds an internal service provider. The second context reuses the
+            // first one's provider, so the check must not depend on that.
+            using (var valid = new VersionContext(Options("valid.duckdb", PinnedVersion)))
+            {
+                valid.Database.EnsureCreated();
+            }
+
+            var path = Path.Combine(directory, "legacy.duckdb");
+            var exception = Assert.Throws<InvalidOperationException>(() =>
+            {
+                using var context = new VersionContext(Options("legacy.duckdb", "v1.4.0"));
+                context.Database.EnsureCreated();
+            });
+
+            Assert.Contains("legacy encryption scheme", exception.Message);
+            Assert.False(File.Exists(path));
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+
+        DbContextOptions Options(string file, string version)
+            => NewOptions()
+                .UseEncryptedDuckDB(
+                    Path.Combine(directory, file),
+                    () => "correct horse battery staple",
+                    encrypted => encrypted.CatalogName("storage_check"),
+                    duckdb => duckdb.StorageCompatibilityVersion(version))
+                .Options;
+    }
+
+    [ConditionalFact]
+    public void DuckLake_version_selects_the_catalog_specification_on_DuckDB_2_0()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), $"ddblake_version_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var metadataPath = Path.Combine(directory, "catalog.ducklake");
+            var options = NewOptions()
+                .UseDuckLake(
+                    metadataPath,
+                    duckLake => duckLake.DataPath(Path.Combine(directory, "data")).DuckLakeVersion("1.0"))
+                .Options;
+            if (!DuckDBTestEngine.IsDuckDB20OrLater)
+            {
+                // The context below shares this one's internal service provider, so EF does not validate it again.
+                using (var valid = new VersionContext(NewOptions()
+                           .UseDuckLake(Path.Combine(directory, "default.ducklake"))
+                           .Options))
+                {
+                    Assert.True(valid.Database.IsRelational());
+                }
+
+                var exception = Assert.Throws<InvalidOperationException>(() =>
+                {
+                    using var context = new VersionContext(options);
+                    context.Database.EnsureCreated();
+                });
+                Assert.Contains("DuckLakeVersion('1.0') requires DuckDB 2.0 or later", exception.Message);
+                Assert.False(File.Exists(metadataPath));
+                return;
+            }
+
+            using (var context = new VersionContext(options))
+            {
+                context.Database.EnsureCreated();
+                context.Add(new VersionItem { Id = 1 });
+                context.SaveChanges();
+                Assert.Equal(1, context.Items.Count());
+            }
+
+            using var connection = new DuckDBConnection("DataSource=:memory:");
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = $"ATTACH '{metadataPath}' AS metadata (READ_ONLY); "
+                + "SELECT value FROM metadata.ducklake_metadata WHERE key = 'version'";
+            Assert.Equal("1.0", command.ExecuteScalar());
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("1.0")]
-    [InlineData("1.1-dev1")]
+    [InlineData("1.1")]
     [InlineData("1.1-DEV1")]
     [InlineData("2.0")]
     public void DuckLake_version_accepts_writable_specifications(string version)

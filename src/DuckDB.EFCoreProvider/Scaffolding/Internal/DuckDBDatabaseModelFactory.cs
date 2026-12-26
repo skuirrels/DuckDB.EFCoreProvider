@@ -307,8 +307,8 @@ public class DuckDBDatabaseModelFactory : DatabaseModelFactory
             }
 
             // duckdb_constraints() reports a generated name such as "t_a_b_key" rather than the declared one, so
-            // the name is left unset and EF's default alternate-key name is scaffolded. Keeping the generated name
-            // would make the next migration rename, and therefore drop and re-add, the constraint.
+            // the name is left unset and EF's default name is scaffolded. EF scaffolds the constraint as a unique
+            // index, which keeps nullable columns nullable.
             var uniqueConstraint = new DatabaseUniqueConstraint { Table = table };
             var columnNames = reader.GetFieldValue<List<string>>(2);
             var columns = columnNames
@@ -330,7 +330,7 @@ public class DuckDBDatabaseModelFactory : DatabaseModelFactory
             }
 
             // DuckDB does not record a separate unique constraint for the primary key, but guard anyway so
-            // an alternate key is never scaffolded over the same columns as the primary key.
+            // a unique index is never scaffolded over the same columns as the primary key.
             if (table.PrimaryKey is { } primaryKey
                 && primaryKey.Columns.SequenceEqual(uniqueConstraint.Columns))
             {

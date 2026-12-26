@@ -1,4 +1,5 @@
 ﻿using DuckDB.EFCoreProvider.Extensions;
+using DuckDB.EFCoreProvider.Internal;
 using DuckDB.NET.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -521,10 +522,7 @@ public class DuckDBOptionsExtension : RelationalOptionsExtension
             ValidateEncryptedDatabase();
         }
 
-        if (_storageCompatibilityVersion is not null)
-        {
-            ValidateStorageCompatibilityVersion();
-        }
+        ValidateVersionOptions(options);
 
         if (_duckLakeOptions is null)
         {
@@ -549,6 +547,32 @@ public class DuckDBOptionsExtension : RelationalOptionsExtension
         }
     }
 
+    /// <summary>
+    ///     Validates the storage and DuckLake versions. EF calls <see cref="Validate" /> only when it builds an
+    ///     internal service provider, and contexts that differ only in these options share one, so each context's
+    ///     connection calls this as well. Without it, a version that weakens encryption could reach DuckDB.
+    /// </summary>
+    internal void ValidateVersionOptions(IDbContextOptions options)
+    {
+        if (_storageCompatibilityVersion is not null)
+        {
+            ValidateStorageCompatibilityVersion();
+        }
+
+        var duckLakeVersion = _duckLakeOptions?.AdditionalCatalogs
+            .Prepend(_duckLakeOptions)
+            .FirstOrDefault(profile => profile is { DuckLakeVersion: not null, IsReadOnly: false })
+            ?.DuckLakeVersion;
+        if (duckLakeVersion is not null
+            && !DuckDBEngineCapabilities.FromOptions(options).SupportsDuckLakeVersionSelection)
+        {
+            throw new InvalidOperationException(
+                $"DuckLakeVersion('{duckLakeVersion}') requires DuckDB 2.0 or later, but the loaded native library is "
+                + $"DuckDB {DuckDBNativeEngine.Version}. Its DuckLake extension cannot select a specification version. "
+                + "Remove DuckLakeVersion(...) to use the extension's default.");
+        }
+    }
+
     private void ValidateStorageCompatibilityVersion()
     {
         if (_quackOptions is not null)
@@ -562,8 +586,8 @@ public class DuckDBOptionsExtension : RelationalOptionsExtension
         {
             throw new InvalidOperationException(
                 "StorageCompatibilityVersion cannot be combined with UseDuckLake because DuckLake always writes its "
-                + "DuckDB metadata catalog in the engine's newest storage format. Pin the DuckLake specification with "
-                + "UseDuckLake(..., duckLake => duckLake.DuckLakeVersion(...)) instead.");
+                + "DuckDB metadata catalog in the engine's newest storage format. On DuckDB 2.0 or later, "
+                + "UseDuckLake(..., duckLake => duckLake.DuckLakeVersion(...)) selects the DuckLake specification.");
         }
 
         // The setting must reach DuckDB before the main database file is opened, so it travels in the
@@ -575,9 +599,8 @@ public class DuckDBOptionsExtension : RelationalOptionsExtension
             throw new InvalidOperationException(
                 $"StorageCompatibilityVersion('{_storageCompatibilityVersion}') cannot be combined with "
                 + "UseEncryptedDatabase. DuckDB writes an encrypted file with an explicit storage version below v1.5.0 "
-                + "using its legacy encryption scheme, and rejects versions below v1.4.0. New encrypted files are "
-                + "already written in the v1.5.0 storage format, which DuckDB 1.5 opens, so leave the version unset "
-                + "or use 'v1.5.0' or later.");
+                + "using its legacy encryption scheme, and rejects versions below v1.4.0. Use 'v1.5.0' or later, or "
+                + "leave the version unset to use the engine's default format.");
         }
 
         var connectionString = Connection?.ConnectionString ?? ConnectionString;

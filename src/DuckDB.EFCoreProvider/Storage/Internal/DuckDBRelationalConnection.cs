@@ -96,6 +96,7 @@ public class DuckDBRelationalConnection : RelationalConnection, IDuckDBRelationa
         _providerFactory = providerFactory ?? throw new ArgumentNullException(nameof(providerFactory));
 
         var optionsExtension = dependencies.ContextOptions.FindExtension<DuckDBOptionsExtension>();
+        optionsExtension?.ValidateVersionOptions(dependencies.ContextOptions);
         _loadSpatial = optionsExtension?.LoadSpatialite == true;
         _memoryLimit = optionsExtension?.MemoryLimit;
         _threads = optionsExtension?.Threads;

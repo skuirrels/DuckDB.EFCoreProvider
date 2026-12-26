@@ -5,6 +5,7 @@ using DuckDB.EFCoreProvider.Infrastructure.Internal;
 using DuckDB.EFCoreProvider.Internal;
 using DuckDB.EFCoreProvider.Migrations;
 using DuckDB.NET.Data;
+using Microsoft.EntityFrameworkCore.Design;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
@@ -98,6 +99,18 @@ public sealed class EngineVersionCapabilityTests : DuckDBTestBase
         Assert.False(capabilities.SupportsAddColumnConstraints);
         Assert.False(capabilities.SupportsAddUniqueConstraint);
         Assert.False(capabilities.SupportsSequenceSetValue);
+    }
+
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    public void DuckLake_version_selection_needs_DuckLake_on_DuckDB_2_0(bool isDuckLake, bool isQuack, bool onDuckDB20)
+    {
+        Assert.False(new DuckDBEngineCapabilities(isDuckLake, isQuack, DuckDB15).SupportsDuckLakeVersionSelection);
+        Assert.Equal(
+            onDuckDB20,
+            new DuckDBEngineCapabilities(isDuckLake, isQuack, DuckDB20).SupportsDuckLakeVersionSelection);
     }
 
     [ConditionalFact]
@@ -257,9 +270,20 @@ public sealed class EngineVersionCapabilityTests : DuckDBTestBase
         Assert.All(table.UniqueConstraints, constraint => Assert.Same(table, constraint.Table));
 
         // duckdb_constraints() reports generated names ("Codes_Code_key"), never the declared one, so the name is
-        // left unset and the scaffolded model uses EF's default alternate-key name.
+        // left unset and the scaffolded model uses EF's default name.
         Assert.All(table.UniqueConstraints, constraint => Assert.Null(constraint.Name));
         Assert.Equal(["Id"], table.PrimaryKey!.Columns.Select(column => column.Name));
+
+        // An alternate key would make the nullable columns required and break reading their NULLs.
+        var entityType = services.GetRequiredService<IScaffoldingModelFactory>()
+            .Create(table.Database!, new ModelReverseEngineerOptions())
+            .GetEntityTypes()
+            .Single();
+        Assert.Equal(
+            ["IX_Codes_Code", "IX_Codes_Region_Number"],
+            entityType.GetIndexes().Where(index => index.IsUnique).Select(index => index.GetDatabaseName()).Order());
+        Assert.Single(entityType.GetKeys());
+        Assert.All(entityType.GetProperties(), property => Assert.Equal(!property.IsPrimaryKey(), property.IsNullable));
     }
 
     [ConditionalFact]
@@ -424,7 +448,7 @@ public sealed class EngineVersionCapabilityTests : DuckDBTestBase
 
     private static ServiceProvider CreateDesignTimeServices()
     {
-        var services = new ServiceCollection();
+        var services = new ServiceCollection().AddEntityFrameworkDesignTimeServices();
         new DuckDBDesignTimeServices().ConfigureDesignTimeServices(services);
         return services.BuildServiceProvider();
     }

@@ -45,7 +45,7 @@ This document is the published capability matrix for the provider. It serves two
 | Resource settings | `MemoryLimit(...)` and `Threads(...)` apply DuckDB's global instance settings when a connection opens |
 | Encryption at rest | `UseEncryptedDuckDB(path, keyProvider)` / `UseEncryptedDatabase(...)`: AES-256-GCM database and WAL encryption with keys resolved per attachment, plus DuckDB's `temp_file_encryption` for spilled query files. Not combinable with DuckLake or Quack, whose storage is encrypted by its own backend. See [ENCRYPTION.md](ENCRYPTION.md) |
 | Database-first scaffolding | `dotnet ef dbcontext scaffold` (tables, columns, keys, unique constraints, indexes, sequences, FKs; `VIRTUAL` computed columns on DuckDB 2.0) |
-| Storage format pinning | `StorageCompatibilityVersion("v1.5.0")` writes new native database files in an older storage format, so DuckDB 2.0 can create files that DuckDB 1.5 still opens. Encrypted files default to v1.5.0 storage and reject older versions, which would weaken the encryption scheme. DuckLake uses `DuckLakeVersion("1.0")` for its catalogs instead |
+| Storage format pinning | `StorageCompatibilityVersion("v1.5.0")` writes new native database files in an older storage format, so DuckDB 2.0 can create files that DuckDB 1.5 still opens. It also applies to encrypted files, which reject versions below v1.5.0 because those would weaken the encryption scheme. On DuckDB 2.0, `DuckLakeVersion("1.0")` selects the DuckLake specification, but DuckDB 1.5 still cannot open a local metadata file that DuckDB 2.0 wrote |
 
 ### DuckLake backend profile
 
@@ -111,7 +111,8 @@ These rows are selected by `IDuckDBEngineCapabilities`, which the provider resol
 the composition boundary: DuckDB 2.0 enables `SupportsAddColumnConstraints`, `SupportsAddUniqueConstraint` and
 `SupportsSequenceSetValue` for native profiles only. For the Quack profile, DuckDB 2.0 turns off
 `SupportsRemoteBulkInsertInTransaction`, so a `BulkInsert` inside a transaction is sent as SQL (see
-[QUACK.md](QUACK.md#bulk-insert-and-upsert)).
+[QUACK.md](QUACK.md#bulk-insert-and-upsert)). For the DuckLake profile, DuckDB 2.0 enables
+`SupportsDuckLakeVersionSelection`; without it, `DuckLakeVersion(...)` fails when the options are validated.
 
 ### Indexes
 Basic indexes work (single/composite column, unique, expression). The following are DuckDB engine limitations:

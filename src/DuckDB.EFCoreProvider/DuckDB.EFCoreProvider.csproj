@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Version>1.36.4</Version>
+    <Version>1.37.0</Version>
     <PackageVersion>$(Version)</PackageVersion>
     <PackageId>DuckDB.EFCoreProvider</PackageId>
     <PackageId Condition="'$(DuckDBIsEF11)' == 'true'">DuckDB.EFCoreProvider.EF11</PackageId>
-    <FileVersion>1.36.4.0</FileVersion>
+    <FileVersion>1.37.0.0</FileVersion>
     <Authors>skuirrels</Authors>
     <Description>DuckDB, DuckLake and Parquet provider for Entity Framework Core 10, for analytics at cloud scale. Targets .NET 10 and also runs on .NET 11. For EF Core 11, use DuckDB.EFCoreProvider.EF11.</Description>
     <Description Condition="'$(DuckDBIsEF11)' == 'true'">DuckDB, DuckLake and Parquet provider for Entity Framework Core 11, for analytics at cloud scale. Targets .NET 11. For EF Core 10, use DuckDB.EFCoreProvider.</Description>
@@ -24,9 +24,17 @@
     <NoWarn>$(NoWarn);EF1001;EF9100;CS1591</NoWarn>
     <IsPackable>true</IsPackable>
     <!-- Compare the packed public API against the last published release (see Directory.Build.props). -->
-    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' != 'true'">1.36.3</PackageValidationBaselineVersion>
-    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' == 'true'">1.36.3</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' != 'true'">1.36.4</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' == 'true'">1.36.4</PackageValidationBaselineVersion>
     <PackageReleaseNotes>
+1.37.0 (EF10 and EF11)
+- These packages still include DuckDB 1.5.6. This release prepares the provider for DuckDB 2.0: it reads the version of the loaded native library once and uses 2.0 features only when that library is DuckDB 2.0 or later.
+- Add StorageCompatibilityVersion("v1.5.0"), which sets the storage format of new native and encrypted database files, so that files created by an application on DuckDB 2.0 can be opened by DuckDB 1.5. Encrypted databases reject versions below v1.5.0, which would downgrade the encryption scheme.
+- Database-first scaffolding now includes UNIQUE constraints, as unique indexes with EF's default names. Scaffolding an existing database again adds them to the model.
+- Add DuckLakeVersion("1.0"), which selects the DuckLake specification of new catalogs. It requires DuckDB 2.0; on DuckDB 1.5 it fails with a clear error when the options are validated.
+- Quote identifiers that are keywords or function names in DuckDB 2.0. Generated SQL can contain more quoted names; results are unchanged.
+- On DuckDB 2.0 only: migrations add required and defaulted columns and unique constraints in place and restart sequences with setval, VIRTUAL generated columns are scaffolded as computed columns, and BulkInsert over Quack works inside a transaction.
+
 1.36.4 (EF10 and EF11)
 - Fix BulkInsert over Quack for a table whose column default reads a sequence, such as a UseAutoIncrement() key. It failed with "Sequence with name ... does not exist". The rows of such a table are now sent as INSERT ... VALUES statements that the server binds, in one transaction when there is more than one.
 - Fix BulkInsert over Quack for a table that changed on the server after the client's connection opened. If its columns had been recreated in another order, values were stored in the wrong columns with no error; a new table, or an added or dropped column, made the insert fail. The provider now compares the columns before each insert. Unchanged tables without a sequence default keep the faster typed-chunk route.

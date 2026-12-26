@@ -128,18 +128,21 @@ public sealed class DuckLakeDbContextOptionsBuilder
     /// </summary>
     /// <remarks>
     ///     <para>
-    ///         Pin the version when clients with different DuckDB releases share a catalog. DuckDB 2.0 pairs with a
-    ///         newer DuckLake specification than DuckDB 1.5, and a catalog upgraded by a newer client cannot be
-    ///         downgraded or opened by older ones. For example, <c>DuckLakeVersion("1.0")</c> keeps a catalog
-    ///         usable from DuckDB 1.5 clients.
+    ///         This option requires DuckDB 2.0 or later. The DuckLake extension paired with DuckDB 1.5 always writes
+    ///         specification 1.0, so setting a version there fails when the options are validated.
     ///     </para>
     ///     <para>
-    ///         Leave the version unset to use the extension default. The DuckLake extension paired with DuckDB 1.5
-    ///         does not accept this option, so set it only when every client uses a DuckLake release that does.
-    ///         Read-only and historical profiles cannot select a version.
+    ///         DuckDB 2.0 creates catalogs with specification 1.1 by default, and an upgraded catalog cannot be
+    ///         downgraded. Set <c>"1.0"</c> to keep the older specification. That alone does not let DuckDB 1.5 open
+    ///         a catalog whose metadata is a local DuckDB file, because DuckDB 2.0 writes that file in a storage
+    ///         format that DuckDB 1.5 cannot read.
+    ///     </para>
+    ///     <para>
+    ///         Leave the version unset to use the extension default. Read-only and historical profiles cannot select
+    ///         a version.
     ///     </para>
     /// </remarks>
-    /// <param name="version">A writable DuckLake specification version, such as <c>1.0</c> or <c>1.1-dev1</c>.</param>
+    /// <param name="version">A writable DuckLake specification version, such as <c>1.0</c> or <c>1.1</c>.</param>
     /// <returns>This builder so that further configuration can be chained.</returns>
     public DuckLakeDbContextOptionsBuilder DuckLakeVersion(string version)
     {

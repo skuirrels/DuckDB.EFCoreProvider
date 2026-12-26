@@ -55,7 +55,7 @@ internal static partial class DuckDBStorageVersions
             : Version.Parse(normalizedVersion.AsSpan(1));
 
     /// <summary>
-    ///     Validates a writable DuckLake specification version such as <c>1.0</c> or <c>1.1-dev1</c>, and returns
+    ///     Validates a writable DuckLake specification version such as <c>1.0</c> or <c>1.1</c>, and returns
     ///     it in the lower-case form DuckLake matches exactly.
     /// </summary>
     public static string NormalizeDuckLakeVersion(string version, string parameterName)
@@ -66,7 +66,7 @@ internal static partial class DuckDBStorageVersions
         if (!match.Success)
         {
             throw new ArgumentException(
-                $"'{version}' is not a DuckLake specification version. Use a version such as '1.0' or '1.1-dev1'.",
+                $"'{version}' is not a DuckLake specification version. Use a version such as '1.0' or '1.1'.",
                 parameterName);
         }
 

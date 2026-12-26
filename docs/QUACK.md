@@ -3,7 +3,7 @@
 The provider can opt a `DbContext` into DuckDB's experimental Quack client/server protocol. Existing `UseDuckDB`
 and `UseDuckLake` contexts do not load Quack, create a transport adapter, or enter a remote branch.
 
-Quack remains experimental in DuckDB 1.5.x. Its protocol and extension surface may change before DuckDB 2.0, so
+Quack remains experimental in DuckDB 1.5.x. Its protocol and extension surface may change between DuckDB releases, so
 deploy this profile behind an application feature flag and pin the DuckDB and Quack versions together.
 
 ## Start a provider-managed server

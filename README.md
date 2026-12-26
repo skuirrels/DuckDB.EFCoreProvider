@@ -237,6 +237,7 @@ Provider behaviour is configured through the optional `UseDuckDB(connectionStrin
 | `.Threads(4)` | Set the global thread count used by DuckDB query execution when the connection opens. | DuckDB default |
 | `.CheckpointThreshold("1GB")` | Raise the WAL size that triggers automatic checkpoints; defers ART-index re-serialization during sustained ingest. Pair with explicit `CHECKPOINT` statements at ingest boundaries. | 16 MB |
 | `.FileSearchPath("/data")` | Base directory (or comma-separated directories) for resolving relative file paths. | DuckDB default |
+| `.StorageCompatibilityVersion("v1.5.0")` | Storage format for new native and encrypted database files. Pin it when an application on DuckDB 2.0 must create files that DuckDB 1.5 can open. | Engine default |
 | `.MigrationLockTimeout(TimeSpan.FromMinutes(10))` | Maximum wait for the migrations lock before failing with guidance (use `Timeout.InfiniteTimeSpan` to wait forever). | 5 minutes |
 | `.EnableMigrationTableRebuilds()` | Opt in to rebuilding tables for changes the engine cannot apply in place: constraint changes on DuckDB, type conversions and required columns on DuckLake. | off |
 | `.LoadExtension("httpfs")` | Install and load a DuckDB extension whenever the connection opens. | none |

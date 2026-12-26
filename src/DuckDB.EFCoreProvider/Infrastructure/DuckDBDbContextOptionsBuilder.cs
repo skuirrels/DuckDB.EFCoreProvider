@@ -379,15 +379,15 @@ public class DuckDBDbContextOptionsBuilder : RelationalDbContextOptionsBuilder<D
     ///         connection string.
     ///     </para>
     ///     <para>
-    ///         Encrypted files are already written in the v1.5.0 storage format by default, so DuckDB 1.5 opens
-    ///         them without this option. An encrypted database rejects versions below <c>"v1.5.0"</c>, because
-    ///         DuckDB would silently fall back to its legacy encryption scheme for them.
+    ///         DuckDB 2.0 writes new encrypted files in its own format too, so set <c>"v1.5.0"</c> when DuckDB 1.5
+    ///         clients must open them. An encrypted database rejects versions below <c>"v1.5.0"</c>, because DuckDB
+    ///         would silently fall back to its legacy encryption scheme for them.
     ///     </para>
     ///     <para>
     ///         DuckLake always writes its DuckDB metadata catalog in the newest storage format, so this option
-    ///         cannot be combined with <see cref="UseDuckLake(Action{DuckLakeDbContextOptionsBuilder})" />. Use
-    ///         <see cref="DuckLakeDbContextOptionsBuilder.DuckLakeVersion" /> to keep a catalog usable by older
-    ///         clients instead.
+    ///         cannot be combined with <see cref="UseDuckLake(Action{DuckLakeDbContextOptionsBuilder})" />.
+    ///         <see cref="DuckLakeDbContextOptionsBuilder.DuckLakeVersion" /> selects the DuckLake specification
+    ///         instead, but it does not change that file format.
     ///     </para>
     ///     <para>
     ///         Use a release version such as <c>"v1.5.0"</c>, or <c>"latest"</c>. The loaded DuckDB engine rejects

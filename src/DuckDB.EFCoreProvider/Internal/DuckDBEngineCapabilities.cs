@@ -80,6 +80,7 @@ internal sealed class DuckDBEngineCapabilities : IDuckDBEngineCapabilities
         SupportsAddColumnConstraints = isCyanoptera;
         SupportsAddUniqueConstraint = isCyanoptera;
         SupportsSequenceSetValue = isCyanoptera;
+        SupportsDuckLakeVersionSelection = isDuckLake && engineVersion >= DuckDBNativeEngine.Cyanoptera;
         UpsertStrategy = isDuckLake
             ? DuckDBUpsertStrategy.Merge
             : DuckDBUpsertStrategy.InsertOnConflict;
@@ -142,6 +143,8 @@ internal sealed class DuckDBEngineCapabilities : IDuckDBEngineCapabilities
     public bool SupportsAddUniqueConstraint { get; }
 
     public bool SupportsSequenceSetValue { get; }
+
+    public bool SupportsDuckLakeVersionSelection { get; }
 
     public DuckDBUpsertStrategy UpsertStrategy { get; }
 }

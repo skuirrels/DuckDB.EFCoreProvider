@@ -159,5 +159,8 @@ public interface IDuckDBEngineCapabilities
     /// <summary>Whether a sequence can be repositioned with <c>setval(...)</c>.</summary>
     bool SupportsSequenceSetValue => false;
 
+    /// <summary>Whether the DuckLake extension accepts <c>DUCKLAKE_VERSION</c> when it attaches a catalog.</summary>
+    bool SupportsDuckLakeVersionSelection => false;
+
     DuckDBUpsertStrategy UpsertStrategy { get; }
 }
