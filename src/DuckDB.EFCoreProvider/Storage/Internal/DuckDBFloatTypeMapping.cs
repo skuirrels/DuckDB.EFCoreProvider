@@ -2,6 +2,7 @@
 using DuckDB.NET.Data;
 using Microsoft.EntityFrameworkCore.Storage;
 using System.Data.Common;
+using System.Globalization;
 
 namespace DuckDB.EFCoreProvider.Storage.Internal;
 
@@ -31,6 +32,16 @@ public class DuckDBFloatTypeMapping : FloatTypeMapping
     protected override RelationalTypeMapping Clone(RelationalTypeMappingParameters parameters)
     {
         return new DuckDBFloatTypeMapping(parameters);
+    }
+
+    /// <inheritdoc />
+    protected override string GenerateNonNullSqlLiteral(object value)
+    {
+        // DuckDB reads a bare NaN or Infinity as a column name.
+        var number = Convert.ToSingle(value, CultureInfo.InvariantCulture);
+        return float.IsFinite(number)
+            ? base.GenerateNonNullSqlLiteral(value)
+            : $"'{number.ToString(CultureInfo.InvariantCulture)}'::FLOAT";
     }
 
     /// <inheritdoc />

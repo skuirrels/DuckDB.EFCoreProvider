@@ -2,6 +2,22 @@
 
 All notable changes to `DuckDB.EFCoreProvider` are documented here. The package follows [semantic versioning](VERSIONING.md); the same notes ship in the NuGet package's release notes.
 
+## 1.36.4
+
+- Fix `BulkInsert` over Quack for a table whose column default reads a sequence, such as a `UseAutoIncrement()` key.
+  It failed with `Sequence with name ... does not exist`, because DuckDB bound the default on the client. The provider
+  now sends the rows of such a table as `INSERT ... VALUES` statements that the server binds, in one transaction when
+  there is more than one statement.
+- Fix `BulkInsert` over Quack for a table that changed on the server after the client's connection opened. If the
+  table had been recreated with its columns in another order, values were stored in the wrong columns with no error,
+  because Quack sends typed chunks by position. A new table, or an added or dropped column, made the insert fail. The
+  provider now compares the columns before each insert and uses `INSERT ... VALUES` when they differ. Tables that have
+  not changed and have no sequence default keep the faster typed-chunk route.
+- Disposing a Quack transaction that the server has already ended no longer throws `cannot rollback - no transaction
+  is active` in place of the error that ended it. An explicit `Commit` or `Rollback` still reports it.
+- Fix `double` and `float` constants that are `NaN` or infinite. They were written without quotes, which DuckDB reads
+  as a column name, so queries with such a constant and `Upsert` over Quack failed.
+
 ## 1.36.3
 
 - Fix a `TimeOnly` constant compared with a `TIMETZ` column matching nothing when the DuckDB session `TimeZone` is
