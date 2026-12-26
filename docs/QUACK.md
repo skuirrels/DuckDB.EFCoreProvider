@@ -80,6 +80,11 @@ rows as `INSERT ... VALUES` statements instead and the server binds them. This i
 of two columns took about 0.6 s instead of 0.1 s against a local server. An input of more than 1,000 rows then takes
 several statements, which run in one remote transaction unless the caller already has one open.
 
+On a client that runs DuckDB 2.0, the provider also uses `INSERT ... VALUES` whenever a transaction is open, including
+the one that `EnableRetryOnFailure()` opens around each `BulkInsert`. The Quack extension of that release opens a remote
+transaction of its own for typed chunks, which fails inside the open one. For a large load, call `BulkInsert` outside a
+transaction to keep the typed-chunk route; a single call is still all-or-nothing.
+
 `Upsert` does not require the client to know whether a row is new. It renders provider-converted values into a uniquely
 named server staging table and executes `INSERT ... ON CONFLICT` on the server. The server therefore owns conflict
 detection and the insert-versus-update decision. Staging tables are created only when the input has rows and are dropped

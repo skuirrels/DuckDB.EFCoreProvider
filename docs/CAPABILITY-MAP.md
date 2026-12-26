@@ -109,7 +109,9 @@ into a target-model table rebuild with `EnableMigrationTableRebuilds()`.
 
 These rows are selected by `IDuckDBEngineCapabilities`, which the provider resolves from the loaded native library at
 the composition boundary: DuckDB 2.0 enables `SupportsAddColumnConstraints`, `SupportsAddUniqueConstraint` and
-`SupportsSequenceSetValue` for native profiles only.
+`SupportsSequenceSetValue` for native profiles only. For the Quack profile, DuckDB 2.0 turns off
+`SupportsRemoteBulkInsertInTransaction`, so a `BulkInsert` inside a transaction is sent as SQL (see
+[QUACK.md](QUACK.md#bulk-insert-and-upsert)).
 
 ### Indexes
 Basic indexes work (single/composite column, unique, expression). The following are DuckDB engine limitations:

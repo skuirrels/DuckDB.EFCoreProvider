@@ -1,5 +1,6 @@
 using DuckDB.EFCoreProvider.Design.Internal;
 using DuckDB.EFCoreProvider.Extensions;
+using DuckDB.EFCoreProvider.Extensions.Internal;
 using DuckDB.EFCoreProvider.Infrastructure.Internal;
 using DuckDB.EFCoreProvider.Internal;
 using DuckDB.EFCoreProvider.Migrations;
@@ -62,6 +63,29 @@ public sealed class EngineVersionCapabilityTests : DuckDBTestBase
         Assert.Equal(baseline.SupportsSchemaConstraints, capabilities.SupportsSchemaConstraints);
         Assert.Equal(baseline.SupportsEfMigrations, capabilities.SupportsEfMigrations);
         Assert.Equal(baseline.UpsertStrategy, capabilities.UpsertStrategy);
+    }
+
+    [Theory]
+    [InlineData(false, true, true, false)]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, false, false)]
+    public void Quack_typed_chunks_join_an_open_transaction_only_on_DuckDB_1_5(
+        bool isDuckLake,
+        bool isQuack,
+        bool onDuckDB15,
+        bool onDuckDB20)
+    {
+        var baseline = new DuckDBEngineCapabilities(isDuckLake, isQuack, DuckDB15);
+        var capabilities = new DuckDBEngineCapabilities(isDuckLake, isQuack, DuckDB20);
+
+        Assert.Equal(onDuckDB15, baseline.SupportsRemoteBulkInsertInTransaction);
+        Assert.Equal(onDuckDB20, capabilities.SupportsRemoteBulkInsertInTransaction);
+        Assert.Equal(isQuack, baseline.SupportsRemoteBulkInsert);
+        Assert.Equal(isQuack, capabilities.SupportsRemoteBulkInsert);
+        Assert.Equal(onDuckDB15, QuackBulkInsertPlanner.CanUseAttachedCatalog(baseline, hasActiveTransaction: true));
+        Assert.Equal(onDuckDB20, QuackBulkInsertPlanner.CanUseAttachedCatalog(capabilities, hasActiveTransaction: true));
+        Assert.True(QuackBulkInsertPlanner.CanUseAttachedCatalog(baseline, hasActiveTransaction: false));
+        Assert.True(QuackBulkInsertPlanner.CanUseAttachedCatalog(capabilities, hasActiveTransaction: false));
     }
 
     [Theory]

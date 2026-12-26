@@ -149,6 +149,7 @@ Probed on both engines:
 | X4 | `quack` reaches 1.0 and is stable | The provider labels Quack "experimental in DuckDB 1.5.x"; docs and the opt-in gate can be revisited | Medium |
 | X5 | `autoload_known_extensions` and `autoinstall_known_extensions` default to true | No change for the provider's explicit `INSTALL`/`LOAD` | Low |
 | X6 | `GEOMETRY` is core; `ST_AsGeoJSON`/`ST_GeomFromGeoJSON` are core functions. The `spatial` extension is still pinned (`9926b58`) | NTS translations still load `spatial`; re-verify once extension builds exist | Medium, not verified |
+| X7 | The Quack extension opens a remote transaction of its own for a statement against the attached catalog. Inside the transaction the provider has already opened on the server, that fails with `cannot start a transaction within a transaction` and ends it | `BulkInsert` with typed chunks inside a transaction, including every `BulkInsert` with `EnableRetryOnFailure()` | **High** |
 
 ### New 2.0 capabilities worth adopting later
 
@@ -169,7 +170,7 @@ selected by a capability that stays off on 1.5.
 
 | Item | Implementation |
 |---|---|
-| Capability resolution | `DuckDBNativeEngine` reads `duckdb_library_version()` once; `DuckDBEngineCapabilities` turns DuckDB 2.0 or later into `SupportsAddColumnConstraints`, `SupportsAddUniqueConstraint` and `SupportsSequenceSetValue` for native profiles only. DuckLake and Quack never enable them |
+| Capability resolution | `DuckDBNativeEngine` reads `duckdb_library_version()` once; `DuckDBEngineCapabilities` turns DuckDB 2.0 or later into `SupportsAddColumnConstraints`, `SupportsAddUniqueConstraint` and `SupportsSequenceSetValue` for native profiles only. DuckLake and Quack never enable them. For Quack, DuckDB 2.0 turns off `SupportsRemoteBulkInsertInTransaction` (X7) |
 | M1 | `MigrationsDuckDBTest` runs the base behaviour for the 14 add-column and unique-constraint tests when the capabilities are on. With `EnableMigrationTableRebuilds()`, `ADD UNIQUE` stays in place on 2.0 and is absorbed when the same table is rebuilt for another change. DuckDB 2.0 still rejects `ADD UNIQUE` and `NOT NULL` column additions on a table referenced by another table's foreign key (`Dependency Error: Cannot alter entry`); the generator fails those operations early, naming the foreign key, and only when the capabilities are on |
 | M2 | `DuckDBDatabaseModelFactory` reads `UNIQUE` rows from `duckdb_constraints()` on both engines in one database-wide query. DuckDB reports generated names (`t_a_b_key`), never the declared one, so the name is left unset and EF's default alternate-key name is scaffolded |
 | M3 | Generated columns scaffold as `VIRTUAL` computed columns when `information_schema.columns.is_generated = 'ALWAYS'`; on 1.5 the flag is `NULL` and the expression stays a default |
@@ -177,6 +178,7 @@ selected by a capability that stays off on 1.5.
 | M5 | `RestartSequenceOperation` renders `SELECT setval('"seq"', n, false);`, falling back to the model's start value when the operation has none |
 | X1 | `StorageCompatibilityVersion("v1.5.0")` is validated once, in the builder, and stored in DuckDB's case-sensitive lower-case form. A native connection fails if the shared database instance it joins was opened with another `storage_compatibility_version`. Encrypted databases reject versions below v1.5.0, which DuckDB would write with its legacy encryption scheme; new encrypted files already default to v1.5.0 storage. Native files receive `storage_compatibility_version` in the connection string, because a later `SET` does not affect the main file; encrypted attachments render `STORAGE_VERSION`. It is rejected with Quack, with a caller-supplied connection that lacks the setting, and with DuckLake, whose extension always attaches its DuckDB metadata catalog with `STORAGE_VERSION 'latest'` |
 | X2 | `DuckLakeVersion("1.0")` renders `DUCKLAKE_VERSION` for the primary catalog and every writable `AlsoAttach` catalog; read-only and historical profiles drop or reject it. `AutomaticMigration(...)` already existed and is unchanged. The DuckLake build paired with 1.5.6 rejects `DUCKLAKE_VERSION`, so the option is opt-in |
+| X7 | A `BulkInsert` inside a transaction is sent as `INSERT ... VALUES`, which the server runs in that transaction. Moving the provider to a local `BEGIN` was rejected: DuckDB 2.0.1 enlists the server only at the first statement against an attached table, so SQL sent before that through `quack_query_by_name` commits on its own and survives a rollback |
 | S8 | The three Northwind tests order the correlated subquery by `OrderID` in both the database query and the in-memory expectation |
 | S9 | `DuckDBIdentifierMetadata` is the union of the 1.5.5 list and the 2.0 `duckdb_keywords()`/`duckdb_functions()` names: 230 additions, no removals |
 

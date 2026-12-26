@@ -71,6 +71,9 @@ internal sealed class DuckDBEngineCapabilities : IDuckDBEngineCapabilities
         SupportsDatabaseDeletion = !isDuckLake && !isQuack;
         SupportsRemoteCommandExecution = isQuack;
         SupportsRemoteBulkInsert = isQuack;
+
+        // The client's own Quack extension sends typed chunks, so this one follows the local library's version.
+        SupportsRemoteBulkInsertInTransaction = isQuack && engineVersion < DuckDBNativeEngine.Cyanoptera;
         SupportsMultipleStatementsPerCommand = !isQuack;
         SupportsBulkInsertKeyReservation = !isDuckLake;
         SupportsHiLoKeyGeneration = !isQuack;
@@ -125,6 +128,8 @@ internal sealed class DuckDBEngineCapabilities : IDuckDBEngineCapabilities
     public bool SupportsRemoteCommandExecution { get; }
 
     public bool SupportsRemoteBulkInsert { get; }
+
+    public bool SupportsRemoteBulkInsertInTransaction { get; }
 
     public bool SupportsMultipleStatementsPerCommand { get; }
 

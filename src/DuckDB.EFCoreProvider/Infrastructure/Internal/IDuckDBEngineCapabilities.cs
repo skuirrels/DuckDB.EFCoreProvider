@@ -122,6 +122,12 @@ public interface IDuckDBEngineCapabilities
     /// <summary>Whether the remote transport supports typed chunk append.</summary>
     bool SupportsRemoteBulkInsert => false;
 
+    /// <summary>
+    ///     Whether typed chunks can join a transaction that is already open in the remote session. The Quack client
+    ///     extension of DuckDB 2.0 opens a remote transaction of its own for them, and that failure ends the open one.
+    /// </summary>
+    bool SupportsRemoteBulkInsertInTransaction => false;
+
     /// <summary>Whether one provider command can expose result sets from multiple SQL statements.</summary>
     bool SupportsMultipleStatementsPerCommand => true;
 

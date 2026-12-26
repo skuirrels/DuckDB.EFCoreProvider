@@ -26,6 +26,12 @@ All notable changes to `DuckDB.EFCoreProvider` are documented here. The package 
   `AlsoAttach` catalog. Read-only and historical profiles reject it.
 - Extend the reserved-identifier set with the 230 names that DuckDB 2.0 adds to `duckdb_keywords()` and
   `duckdb_functions()`, keeping every DuckDB 1.5 name.
+- Fix `BulkInsert` over Quack inside a transaction when the client runs DuckDB 2.0. It failed with `cannot start a
+  transaction within a transaction` and ended the caller's transaction, because the 2.0 Quack extension opens a
+  remote transaction of its own for typed chunks. This also affected every `BulkInsert` with
+  `EnableRetryOnFailure()`, which runs in a transaction. The rows of such an insert now go as `INSERT ... VALUES`
+  statements, which run in the open transaction. Inserts outside a transaction, and all inserts on DuckDB 1.5, keep
+  the faster typed-chunk route.
 
 ## 1.36.4
 
