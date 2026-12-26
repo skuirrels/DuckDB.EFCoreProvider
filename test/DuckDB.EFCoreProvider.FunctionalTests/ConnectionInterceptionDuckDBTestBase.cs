@@ -15,8 +15,16 @@ public abstract class ConnectionInterceptionDuckDBTestBase : ConnectionIntercept
     protected override DbContextOptionsBuilder ConfigureProvider(DbContextOptionsBuilder optionsBuilder)
         => optionsBuilder.UseDuckDB();
 
+    // Unlike the fixture's contexts, this one has no internal service provider, so EF builds its services in the
+    // process-wide cache. Many tests in this assembly build their own configurations there, and once it holds twenty,
+    // EF throws ManyServiceProvidersCreatedWarning for the next one, failing this test whenever it runs late. The
+    // warning is about the number of configurations in the process, not about interception, so it is ignored here
+    // as those tests ignore it.
     protected override BadUniverseContext CreateBadUniverse(DbContextOptionsBuilder optionsBuilder)
-        => new(optionsBuilder.UseDuckDB("Data Source=file:data.db?mode=invalidmode").Options);
+        => new(optionsBuilder
+            .UseDuckDB("Data Source=file:data.db?mode=invalidmode")
+            .ConfigureWarnings(warnings => warnings.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
+            .Options);
 
     public abstract class InterceptionDuckDBFixtureBase : InterceptionFixtureBase
     {

@@ -3,6 +3,7 @@ using DuckDB.NET.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using System.Data.Common;
 
 namespace DuckDB.EFCoreProvider.Extensions.Internal;
@@ -10,9 +11,12 @@ namespace DuckDB.EFCoreProvider.Extensions.Internal;
 internal sealed class DuckDBBulkInsertPlan<TEntity>
     where TEntity : class
 {
+    private readonly Lazy<ImmutableArray<DuckDBUpsertValueAccessor>> _valueAccessors;
+
     internal DuckDBBulkInsertPlan(
         string table,
         string schema,
+        IReadOnlyList<IProperty> properties,
         IReadOnlyList<string> columns,
         Action<IDuckDBAppenderRow, TEntity> writeRow,
         IReadOnlyList<DuckDBBulkInsertKeyReservation> keyReservations)
@@ -22,6 +26,7 @@ internal sealed class DuckDBBulkInsertPlan<TEntity>
         Columns = columns;
         WriteRow = writeRow;
         KeyReservations = keyReservations;
+        _valueAccessors = new(() => [.. properties.Select(DuckDBUpsertValueAccessor.Create)]);
     }
 
     internal string Table { get; }
@@ -34,6 +39,13 @@ internal sealed class DuckDBBulkInsertPlan<TEntity>
 
     /// <summary>Database-generated key columns whose values are reserved before rows are appended.</summary>
     internal IReadOnlyList<DuckDBBulkInsertKeyReservation> KeyReservations { get; }
+
+    /// <summary>
+    ///     Renders each column's value as a SQL literal, in <see cref="Columns" /> order, for a Quack insert whose rows
+    ///     cannot travel through the attached catalog.
+    /// </summary>
+    internal ImmutableArray<DuckDBUpsertValueAccessor> ValueAccessors
+        => _valueAccessors.Value;
 }
 
 internal static class DuckDBBulkInsertPlanner<TEntity>
@@ -92,6 +104,7 @@ internal static class DuckDBBulkInsertPlanner<TEntity>
         var plan = new DuckDBBulkInsertPlan<TEntity>(
             table,
             schema,
+            ordered,
             ordered.Select(property => property.GetColumnName(StoreObjectIdentifier.Table(table, entityType.GetSchema()))!).ToArray(),
             DuckDBCompiledAppenderRowWriter.Create<TEntity>(ordered),
             keyReservations.ToArray());
@@ -124,7 +137,7 @@ internal static class DuckDBBulkInsertPlanner<TEntity>
         return columns;
     }
 
-    private static List<(string Name, string? Default)> GetColumns(
+    internal static List<(string Name, string? Default)> GetColumns(
         DbConnection connection,
         string table,
         string schema,

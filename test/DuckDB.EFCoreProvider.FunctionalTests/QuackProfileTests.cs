@@ -5,6 +5,7 @@ using DuckDB.EFCoreProvider.Query.Internal;
 using DuckDB.EFCoreProvider.Storage.Internal;
 using DuckDB.NET.Data;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage;
 using System.Data;
 using System.Globalization;
 using Xunit;
@@ -35,7 +36,7 @@ public sealed class QuackProfileTests : DuckDBTestBase
         });
 
         var conflict = new FailFirstCommit();
-        var clientOptions = new DbContextOptionsBuilder<QuackContext>()
+        var clientOptions = new DbContextOptionsBuilder<SchemaQuackContext>()
             .UseDuckDB(
                 "Data Source=:memory:;allow_unsigned_extensions=true",
                 duckDb =>
@@ -48,7 +49,7 @@ public sealed class QuackProfileTests : DuckDBTestBase
                 })
             .AddInterceptors(conflict)
             .Options;
-        await using var client = new QuackContext(clientOptions);
+        await using var client = new SchemaQuackContext(clientOptions);
         Assert.True(await client.Database.EnsureCreatedAsync());
 
         // Each call's first commit fails with a write-write conflict; the rolled-back attempt must leave no rows,
@@ -56,14 +57,14 @@ public sealed class QuackProfileTests : DuckDBTestBase
         conflict.Reset();
         Assert.Equal(2, await client.BulkInsertAsync(
         [
-            new QuackItem { Id = 1, Name = "bulk-one" },
-            new QuackItem { Id = 2, Name = "bulk-two" }
+            new SchemaQuackItem { Id = 1, Name = "bulk-one" },
+            new SchemaQuackItem { Id = 2, Name = "bulk-two" }
         ]));
         conflict.Reset();
         Assert.Equal(2, await client.UpsertAsync(
         [
-            new QuackItem { Id = 1, Name = "upserted" },
-            new QuackItem { Id = 3, Name = "inserted" }
+            new SchemaQuackItem { Id = 1, Name = "upserted" },
+            new SchemaQuackItem { Id = 3, Name = "inserted" }
         ]));
 
         Assert.Equal(2, conflict.Failures);
@@ -523,6 +524,249 @@ public sealed class QuackProfileTests : DuckDBTestBase
         Assert.All(bulk.Append(tracked), dimension => Assert.Equal(stored[dimension.Code].Id, dimension.Id));
     }
 
+    [QuackIntegrationFact]
+    public async Task Quack_bulk_insert_reaches_tables_created_after_the_client_attached()
+    {
+        await using var serverContext = new QuackContext(QuackServerOptions<QuackContext>());
+        await using var server = await StartIntegrationServerAsync(serverContext);
+        await using var client = new SchemaQuackContext(QuackClientOptions<SchemaQuackContext>());
+
+        // Holding the connection open keeps the catalog that was attached before the schema and table existed.
+        await client.Database.OpenConnectionAsync();
+        Assert.True(await client.Database.EnsureCreatedAsync());
+
+        Assert.False(SendsTypedChunks(client, "analytics", "schema_items"));
+        Assert.Equal(1, client.BulkInsert([new SchemaQuackItem { Id = 1, Name = "it's one" }]));
+        Assert.Equal(2_500, await client.BulkInsertAsync(SchemaItems(2, 2_500)));
+        Assert.Equal(2_501, await client.Items.CountAsync());
+        Assert.Equal("it's one", await client.Items.Where(item => item.Id == 1).Select(item => item.Name).SingleAsync());
+
+        // The duplicate is in the last statement, so the statements before it have to be undone as well.
+        await Assert.ThrowsAsync<DuckDBException>(() => client.BulkInsertAsync(
+            SchemaItems(10_000, 2_500).Append(new SchemaQuackItem { Id = 1, Name = "duplicate" })));
+        Assert.Equal(2_501, await client.Items.CountAsync());
+
+        await using (var transaction = await client.Database.BeginTransactionAsync())
+        {
+            Assert.Equal(2_500, await client.BulkInsertAsync(SchemaItems(20_000, 2_500)));
+            Assert.Equal(5_001, await client.Items.CountAsync());
+            await transaction.RollbackAsync();
+        }
+
+        Assert.Equal(2_501, await client.Items.CountAsync());
+
+        // Cancelled while the third statement's rows are read, after two statements have run.
+        using var cancellation = new CancellationTokenSource();
+        var cancelled = SchemaItems(30_000, 5_000).Select(item =>
+        {
+            if (item.Id == 32_500)
+            {
+                cancellation.Cancel();
+            }
+
+            return item;
+        });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => client.BulkInsertAsync(cancelled, cancellation.Token));
+        Assert.Equal(2_501, await client.Items.CountAsync());
+    }
+
+    [QuackIntegrationFact]
+    public async Task Quack_bulk_insert_sends_typed_chunks_only_while_the_attached_columns_are_current()
+    {
+        await using var serverContext = new QuackContext(QuackServerOptions<QuackContext>());
+        await using var server = await StartIntegrationServerAsync(serverContext);
+        await serverContext.Database.ExecuteSqlRawAsync(
+            """
+            CREATE SEQUENCE sequenced_id;
+            CREATE TABLE current_columns(id INTEGER, first DOUBLE, second DOUBLE DEFAULT 7);
+            CREATE TABLE reordered(id INTEGER, first DOUBLE, second DOUBLE);
+            CREATE TABLE dropped(id INTEGER, extra INTEGER, first DOUBLE, second DOUBLE);
+            CREATE TABLE added(id INTEGER, first DOUBLE);
+            CREATE TABLE sequenced(id INTEGER DEFAULT nextval('sequenced_id'), first DOUBLE, second DOUBLE);
+            """);
+
+        foreach (var (table, change, typedChunks) in new[]
+                 {
+                     ("current_columns", "SELECT 1;", true),
+                     ("reordered", "DROP TABLE reordered; CREATE TABLE reordered(second DOUBLE, id INTEGER, first DOUBLE);", false),
+                     ("dropped", "ALTER TABLE dropped DROP COLUMN extra;", false),
+                     ("added", "ALTER TABLE added ADD COLUMN second DOUBLE;", false),
+                     ("sequenced", "SELECT 1;", false),
+                 })
+        {
+            var options = new DbContextOptionsBuilder<QuackMeasureContext>(QuackClientOptions<QuackMeasureContext>())
+                .ReplaceService<IModelCacheKeyFactory, QuackMeasureModelCacheKeyFactory>()
+                .Options;
+            await using var client = new QuackMeasureContext(options, table);
+            await client.Database.OpenConnectionAsync();
+            await serverContext.Database.ExecuteSqlRawAsync(change);
+
+            Assert.Equal(typedChunks, SendsTypedChunks(client, "main", table));
+            Assert.Equal(3, await client.BulkInsertAsync(
+            [
+                new QuackMeasure { Id = 1, First = 0.5, Second = -2 },
+                new QuackMeasure { Id = 2, First = double.NaN, Second = double.PositiveInfinity },
+                new QuackMeasure { Id = 3, First = double.NegativeInfinity, Second = double.MaxValue }
+            ]));
+
+            var stored = await client.Measures.AsNoTracking().OrderBy(measure => measure.Id).ToListAsync();
+            Assert.Equal([1, 2, 3], stored.Select(measure => measure.Id));
+            Assert.Equal([0.5, double.NaN, double.NegativeInfinity], stored.Select(measure => measure.First));
+            Assert.Equal([-2, double.PositiveInfinity, double.MaxValue], stored.Select(measure => measure.Second));
+        }
+    }
+
+    [QuackIntegrationFact]
+    public async Task Quack_bulk_insert_with_a_sequence_default_joins_the_callers_transaction()
+    {
+        await using var serverContext = new QuackContext(QuackServerOptions<QuackContext>());
+        await using var server = await StartIntegrationServerAsync(serverContext);
+        await using var client = new QuackDimensionContext(QuackClientOptions<QuackDimensionContext>());
+        Assert.True(await client.Database.EnsureCreatedAsync());
+
+        static QuackDimension Dimension(string code)
+            => new() { Code = code, Name = code, LiteralDefault = "x", CorrelationId = Guid.NewGuid() };
+
+        await using (var transaction = await client.Database.BeginTransactionAsync())
+        {
+            Assert.Equal(1, await client.BulkInsertAsync([Dimension("rolled-back")]));
+            await transaction.RollbackAsync();
+        }
+
+        await using (var transaction = await client.Database.BeginTransactionAsync())
+        {
+            Assert.Equal(1, await client.BulkInsertAsync([Dimension("committed")]));
+            await transaction.CommitAsync();
+        }
+
+        Assert.Equal(["committed"], await client.Dimensions.Select(dimension => dimension.Code).ToListAsync());
+    }
+
+    [QuackIntegrationFact]
+    public async Task Quack_transaction_disposal_keeps_the_error_that_ended_the_remote_transaction()
+    {
+        await using var serverContext = new QuackContext(QuackServerOptions<QuackContext>());
+        await using var server = await StartIntegrationServerAsync(serverContext);
+        await using var client = new SchemaQuackContext(QuackClientOptions<SchemaQuackContext>());
+        await client.Database.OpenConnectionAsync();
+
+        async Task EndRemoteTransactionAsync()
+        {
+            await using var command = client.Database.GetDbConnection().CreateCommand();
+            command.CommandText = "ROLLBACK;";
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+        {
+            await using var transaction = await client.Database.BeginTransactionAsync();
+            await EndRemoteTransactionAsync();
+            throw new InvalidOperationException("original");
+        });
+        Assert.Equal("original", exception.Message);
+
+        using (client.Database.BeginTransaction())
+        {
+            await EndRemoteTransactionAsync();
+        }
+
+        // An explicit rollback or commit still reports that the transaction was lost.
+        await using (var transaction = await client.Database.BeginTransactionAsync())
+        {
+            await EndRemoteTransactionAsync();
+            await Assert.ThrowsAsync<DuckDBException>(() => transaction.RollbackAsync());
+            await Assert.ThrowsAsync<DuckDBException>(() => transaction.CommitAsync());
+        }
+    }
+
+    [ConditionalTheory]
+    [InlineData("nextval('dimensions_id_seq')", true)]
+    [InlineData("(main.NEXTVAL('s') + 1)", true)]
+    [InlineData("currval('s')", true)]
+    [InlineData("uuid()", false)]
+    [InlineData("'literal-default'", false)]
+    public void Quack_bulk_insert_planner_recognises_sequence_defaults(string columnDefault, bool expected)
+        => Assert.Equal(expected, QuackBulkInsertPlanner.ReadsSequence(columnDefault));
+
+    [ConditionalFact]
+    public void Quack_bulk_insert_planner_requires_matching_columns_for_typed_chunks()
+    {
+        (string, string?)[] server = [("id", null), ("name", "'none'")];
+
+        Assert.True(QuackBulkInsertPlanner.CanSendTypedChunks(server, ["id", "name"]));
+        Assert.False(QuackBulkInsertPlanner.CanSendTypedChunks(server, null));
+        Assert.False(QuackBulkInsertPlanner.CanSendTypedChunks(server, []));
+        Assert.False(QuackBulkInsertPlanner.CanSendTypedChunks(server, ["name", "id"]));
+        Assert.False(QuackBulkInsertPlanner.CanSendTypedChunks(server, ["id", "name", "dropped"]));
+        Assert.False(QuackBulkInsertPlanner.CanSendTypedChunks(server, ["id"]));
+        Assert.False(QuackBulkInsertPlanner.CanSendTypedChunks([("id", "nextval('ids')")], ["id"]));
+    }
+
+    [ConditionalTheory]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    [InlineData(0.1)]
+    public void Floating_point_literals_round_trip(double value)
+    {
+        using var context = new QuackContext(FileOptions<QuackContext>());
+        var mappings = context.GetService<IRelationalTypeMappingSource>();
+        using var connection = new DuckDBConnection("Data Source=:memory:");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = $"SELECT CAST({mappings.FindMapping(typeof(double))!.GenerateSqlLiteral(value)} AS DOUBLE), "
+            + $"CAST({mappings.FindMapping(typeof(float))!.GenerateSqlLiteral((float)value)} AS FLOAT)";
+
+        using var reader = command.ExecuteReader();
+        Assert.True(reader.Read());
+        Assert.Equal(value, reader.GetDouble(0));
+        Assert.Equal((float)value, reader.GetFloat(1));
+    }
+
+    private static bool SendsTypedChunks(DbContext context, string schema, string table)
+    {
+        var connection = Assert.IsType<QuackDbConnection>(context.Database.GetDbConnection());
+        return QuackBulkInsertPlanner.CanSendTypedChunks(
+            DuckDBBulkInsertPlanner<object>.GetColumns(connection, table, schema, database: null),
+            QuackBulkInsertPlanner.GetAttachedColumns(connection, context.GetService<ISqlGenerationHelper>(), schema, table));
+    }
+
+    private static IEnumerable<SchemaQuackItem> SchemaItems(int firstId, int count)
+        => Enumerable.Range(firstId, count).Select(id => new SchemaQuackItem { Id = id, Name = $"item-{id}" });
+
+    private static string QuackIntegrationEndpoint
+        => $"quack:localhost:{Environment.GetEnvironmentVariable("DUCKDB_QUACK_TEST_PORT") ?? "19494"}";
+
+    private DbContextOptions<TContext> QuackServerOptions<TContext>()
+        where TContext : DbContext
+        => new DbContextOptionsBuilder<TContext>()
+            .UseDuckDB(
+                $"Data Source={DbPath};allow_unsigned_extensions=true",
+                duckDb => duckDb.LoadExtension("httpfs"))
+            .Options;
+
+    private static DbContextOptions<TContext> QuackClientOptions<TContext>()
+        where TContext : DbContext
+        => new DbContextOptionsBuilder<TContext>()
+            .UseDuckDB(
+                "Data Source=:memory:;allow_unsigned_extensions=true",
+                duckDb => duckDb.UseQuack(
+                    QuackIntegrationEndpoint,
+                    "integration-token",
+                    quack => quack
+                        .DisableSsl()
+                        .ExtensionPath(Environment.GetEnvironmentVariable("DUCKDB_QUACK_EXTENSION_PATH")!)))
+            .Options;
+
+    private static Task<DuckDBQuackServer> StartIntegrationServerAsync(DbContext serverContext)
+        => serverContext.Database.StartQuackServerAsync(new DuckDBQuackServerOptions
+        {
+            Uri = QuackIntegrationEndpoint,
+            Token = "integration-token",
+            DisableSsl = true,
+            ExtensionPath = Environment.GetEnvironmentVariable("DUCKDB_QUACK_EXTENSION_PATH")!
+        });
+
     [ConditionalFact]
     public void UseQuack_is_opt_in_and_does_not_change_native_connection_path()
     {
@@ -921,6 +1165,36 @@ public sealed class QuackProfileTests : DuckDBTestBase
         public DateTime CreatedAt { get; set; }
         public Guid CorrelationId { get; set; }
         public string UpperName { get; set; } = null!;
+    }
+
+    private sealed class QuackMeasureContext(DbContextOptions<QuackMeasureContext> options, string table) : DbContext(options)
+    {
+        internal string Table { get; } = table;
+
+        public DbSet<QuackMeasure> Measures => Set<QuackMeasure>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+            => modelBuilder.Entity<QuackMeasure>(entity =>
+            {
+                entity.ToTable(Table);
+                entity.HasKey(measure => measure.Id);
+                entity.Property(measure => measure.Id).HasColumnName("id").ValueGeneratedNever();
+                entity.Property(measure => measure.First).HasColumnName("first");
+                entity.Property(measure => measure.Second).HasColumnName("second");
+            });
+    }
+
+    private sealed class QuackMeasureModelCacheKeyFactory : IModelCacheKeyFactory
+    {
+        public object Create(DbContext context, bool designTime)
+            => (context.GetType(), ((QuackMeasureContext)context).Table, designTime);
+    }
+
+    private sealed class QuackMeasure
+    {
+        public int Id { get; set; }
+        public double First { get; set; }
+        public double Second { get; set; }
     }
 
     private sealed class QuackParent

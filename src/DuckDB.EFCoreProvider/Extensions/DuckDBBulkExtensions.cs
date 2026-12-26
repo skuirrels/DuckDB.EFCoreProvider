@@ -96,7 +96,8 @@ public static class DuckDBBulkExtensions
                         quackConnection,
                         plan,
                         entities,
-                        context.GetService<ISqlGenerationHelper>());
+                        context.GetService<ISqlGenerationHelper>(),
+                        CancellationToken.None);
                 }
                 else
                 {
@@ -191,7 +192,8 @@ public static class DuckDBBulkExtensions
                         quackConnection,
                         plan,
                         entities,
-                        context.GetService<ISqlGenerationHelper>());
+                        context.GetService<ISqlGenerationHelper>(),
+                        cancellationToken);
                 }
                 else
                 {
@@ -353,12 +355,106 @@ public static class DuckDBBulkExtensions
     // buffered entity references bounded for streamed sources.
     private const int KeyReservationChunkSize = 8192;
 
+    // Bounds the size of one rendered statement, which holds every value as SQL text.
+    private const int RemoteValuesBatchSize = 1000;
+
     private static NotSupportedException UnexpectedConnection(DbConnection connection)
         => new(
             $"BulkInsert requires the connection selected by the configured DuckDB engine capabilities, " +
             $"but found '{connection.GetType().Name}'.");
 
     private static int AppendRemote<TEntity>(
+        QuackDbConnection connection,
+        DuckDBBulkInsertPlan<TEntity> plan,
+        IEnumerable<TEntity> entities,
+        ISqlGenerationHelper sqlGenerationHelper,
+        CancellationToken cancellationToken)
+        where TEntity : class
+    {
+        // The plan is cached, so the server's columns are read again for each call.
+        var serverColumns = DuckDBBulkInsertPlanner<TEntity>.GetColumns(connection, plan.Table, plan.Schema, database: null);
+        var attachedColumns = serverColumns.Any(column => QuackBulkInsertPlanner.ReadsSequence(column.Default))
+            ? null
+            : QuackBulkInsertPlanner.GetAttachedColumns(connection, sqlGenerationHelper, plan.Schema, plan.Table);
+        return QuackBulkInsertPlanner.CanSendTypedChunks(serverColumns, attachedColumns)
+            ? AppendThroughAttachedCatalog(connection, plan, entities, sqlGenerationHelper)
+            : InsertRemoteValues(connection, plan, entities, sqlGenerationHelper, cancellationToken);
+    }
+
+    /// <summary>
+    ///     Sends the rows as <c>INSERT ... VALUES</c> statements that the server binds itself. An insert that needs
+    ///     more than one statement runs in a remote transaction, so that it stays all-or-nothing.
+    /// </summary>
+    private static int InsertRemoteValues<TEntity>(
+        QuackDbConnection connection,
+        DuckDBBulkInsertPlan<TEntity> plan,
+        IEnumerable<TEntity> entities,
+        ISqlGenerationHelper sqlGenerationHelper,
+        CancellationToken cancellationToken)
+        where TEntity : class
+    {
+        var renderer = new DuckDBUpsertSqlRenderer(sqlGenerationHelper);
+        if (plan.KeyReservations.Count > 0)
+        {
+            entities = ReserveKeysInChunks(connection, plan, entities);
+        }
+
+        DbTransaction? transaction = null;
+        try
+        {
+            var count = 0;
+            var batch = new List<TEntity>();
+            foreach (var entity in entities)
+            {
+                if (batch.Count == RemoteValuesBatchSize)
+                {
+                    if (transaction is null && !connection.HasActiveTransaction)
+                    {
+                        transaction = connection.BeginTransaction();
+                    }
+
+                    InsertBatch(batch);
+                    count += batch.Count;
+                    batch.Clear();
+                }
+
+                batch.Add(entity);
+            }
+
+            if (batch.Count > 0)
+            {
+                InsertBatch(batch);
+                count += batch.Count;
+            }
+
+            if (transaction is not null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                transaction.Commit();
+            }
+
+            return count;
+        }
+        finally
+        {
+            transaction?.Dispose();
+        }
+
+        void InsertBatch(List<TEntity> rows)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            using var command = connection.CreateCommand();
+            command.CommandText = renderer.RenderInsertValues(
+                plan.Table,
+                plan.Schema,
+                plan.Columns,
+                plan.ValueAccessors,
+                rows);
+            command.ExecuteNonQuery();
+        }
+    }
+
+    private static int AppendThroughAttachedCatalog<TEntity>(
         QuackDbConnection connection,
         DuckDBBulkInsertPlan<TEntity> plan,
         IEnumerable<TEntity> entities,

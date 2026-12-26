@@ -40,8 +40,8 @@ The supported surface is the API a host application uses directly:
   DuckDB 2 transition. Existing public-API breaking-change rules still apply.
 - The EF10 packages contain only `net10.0` assets and work in compatible newer .NET applications,
   including `net11.0`, while retaining EF10. The EF11 packages contain only `net11.0` assets.
-- EF10 dependencies allow servicing versions from `10.0.10` up to, but excluding, `10.1.0`. EF11 dependencies
-  allow servicing versions from `11.0.0` up to, but excluding, `11.1.0`.
+- EF10 dependencies allow servicing versions from `10.0.16` up to, but excluding, `10.1.0`. EF11 dependencies
+  allow servicing versions from `11.0.1` up to, but excluding, `11.1.0`.
 - Microsoft EF packages remain aligned within each target. Neither family has prerelease
   dependencies.
 - `scripts/pack.sh 10`, `scripts/pack.sh 11`, or `scripts/pack.sh all` select the package family explicitly.

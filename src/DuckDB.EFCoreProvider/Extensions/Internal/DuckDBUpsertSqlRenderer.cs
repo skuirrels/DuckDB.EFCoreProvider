@@ -1,5 +1,6 @@
 using DuckDB.EFCoreProvider.Infrastructure.Internal;
 using Microsoft.EntityFrameworkCore.Storage;
+using System.Collections.Immutable;
 using System.Text;
 
 namespace DuckDB.EFCoreProvider.Extensions.Internal;
@@ -88,21 +89,32 @@ internal sealed class DuckDBUpsertSqlRenderer(ISqlGenerationHelper sqlGeneration
         IReadOnlyList<TEntity> entities)
         where TEntity : class
     {
-        if (entities.Count == 0)
-        {
-            throw new ArgumentException("At least one entity is required.", nameof(entities));
-        }
-
         if (plan.ValueAccessors.Length != plan.InsertColumns.Length)
         {
             throw new InvalidOperationException("The configured upsert plan does not contain remote value accessors.");
         }
 
+        return RenderInsertValues(stagingTable, stagingSchema, plan.InsertColumns, plan.ValueAccessors, entities);
+    }
+
+    internal string RenderInsertValues<TEntity>(
+        string table,
+        string? schema,
+        IReadOnlyList<string> columns,
+        ImmutableArray<DuckDBUpsertValueAccessor> valueAccessors,
+        IReadOnlyList<TEntity> entities)
+        where TEntity : class
+    {
+        if (entities.Count == 0)
+        {
+            throw new ArgumentException("At least one entity is required.", nameof(entities));
+        }
+
         var sql = new StringBuilder()
             .Append("INSERT INTO ")
-            .Append(Delimit(stagingTable, stagingSchema))
+            .Append(Delimit(table, schema))
             .Append(" (")
-            .Append(RenderColumnList(plan.InsertColumns))
+            .Append(RenderColumnList(columns))
             .Append(") VALUES ");
         for (var rowIndex = 0; rowIndex < entities.Count; rowIndex++)
         {
@@ -112,14 +124,14 @@ internal sealed class DuckDBUpsertSqlRenderer(ISqlGenerationHelper sqlGeneration
             }
 
             sql.Append('(');
-            for (var columnIndex = 0; columnIndex < plan.ValueAccessors.Length; columnIndex++)
+            for (var columnIndex = 0; columnIndex < valueAccessors.Length; columnIndex++)
             {
                 if (columnIndex > 0)
                 {
                     sql.Append(", ");
                 }
 
-                sql.Append(plan.ValueAccessors[columnIndex].GenerateSqlLiteral(entities[rowIndex]));
+                sql.Append(valueAccessors[columnIndex].GenerateSqlLiteral(entities[rowIndex]));
             }
 
             sql.Append(')');

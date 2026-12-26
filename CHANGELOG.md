@@ -27,6 +27,79 @@ All notable changes to `DuckDB.EFCoreProvider` are documented here. The package 
 - Extend the reserved-identifier set with the 230 names that DuckDB 2.0 adds to `duckdb_keywords()` and
   `duckdb_functions()`, keeping every DuckDB 1.5 name.
 
+## 1.36.4
+
+- Fix `BulkInsert` over Quack for a table whose column default reads a sequence, such as a `UseAutoIncrement()` key.
+  It failed with `Sequence with name ... does not exist`, because DuckDB bound the default on the client. The provider
+  now sends the rows of such a table as `INSERT ... VALUES` statements that the server binds, in one transaction when
+  there is more than one statement.
+- Fix `BulkInsert` over Quack for a table that changed on the server after the client's connection opened. If the
+  table had been recreated with its columns in another order, values were stored in the wrong columns with no error,
+  because Quack sends typed chunks by position. A new table, or an added or dropped column, made the insert fail. The
+  provider now compares the columns before each insert and uses `INSERT ... VALUES` when they differ. Tables that have
+  not changed and have no sequence default keep the faster typed-chunk route.
+- Disposing a Quack transaction that the server has already ended no longer throws `cannot rollback - no transaction
+  is active` in place of the error that ended it. An explicit `Commit` or `Rollback` still reports it.
+- Fix `double` and `float` constants that are `NaN` or infinite. They were written without quotes, which DuckDB reads
+  as a column name, so queries with such a constant and `Upsert` over Quack failed.
+
+## 1.36.3
+
+- Fix a `TimeOnly` constant compared with a `TIMETZ` column matching nothing when the DuckDB session `TimeZone` is
+  not UTC. The session zone defaults to the machine's, so this affected any machine away from UTC. The constant was
+  written as `TIMETZ '23:59:00'`, which DuckDB 1.5 reads at the session's offset, while a `TimeOnly` parameter
+  arrives as a `TIME` and is stored at `+00`. `Where(row => row.Opens == new TimeOnly(23, 59))` therefore found no
+  rows that `SaveChanges` had written, although the same comparison with a variable did. The constant is now
+  written as `TIME '23:59:00'::TIMETZ`, the value a parameter produces. Migration seed data and native column
+  defaults were written the same way, so on a machine away from UTC earlier versions stored those values at the
+  session's offset, as DuckLake column defaults and `TIMETZ` strings in raw SQL still are. Such a value reads
+  back with the right clock time but equals neither a constant nor a parameter; to bring existing rows into
+  line, run `UPDATE t SET c = c::TIME::TIMETZ`, which keeps the clock time and resets the offset.
+- Fix `TimeOnly` constants on a time column whose type is not spelt as the provider spells it.
+  `HasColumnType("time")`, `"timetz"` or `"TIME WITH TIME ZONE"` wrote the constant without quotes, as in
+  `= 23:59`, which DuckDB rejects with a parser error. The literal now follows the column's DuckDB type rather
+  than the exact text of its name.
+- Write every digit of a `TimeOnly` constant on a `TIME_NS` column. A whole-second value was written as
+  `'10:05:3000'::TIME_NS`, which DuckDB 1.5 happens to read as `10:05:30` and DuckDB 2.0.1 rejects.
+- `ValueTranslationRegressionTests` no longer depends on the machine's time zone, and its `TIMETZ` test runs in a
+  session away from UTC so that CI covers the fix above. Its `DateTimeOffset` constructor test asserted on a
+  projection, which was never translated: EF evaluates a constructor at the top of a `Select` on the client,
+  where .NET gives an unspecified `DateTime` the machine's local offset. `new DateTimeOffset(dateTime)` reads the
+  value as UTC where it is translated to SQL, such as in `Where`, `OrderBy` or an aggregate. The test now checks
+  those.
+
+## 1.36.2
+
+- Upgrade `Skuirrels.DuckDB.NET.Data.Full` from 1.5.7 to 1.5.8, which reads `DECIMAL` columns of more than 18
+  digits, such as `DECIMAL(28,12)`, without `BigInteger`. The old read allocated for every value and had become
+  about twice as slow on .NET 11. In the driver's benchmark, reading 2.6 million `DECIMAL(28,12)` values drops from
+  259 ms to 34 ms on .NET 10 and from 563 ms to 27 ms on .NET 11, with nothing allocated per value. Such a value
+  now keeps the scale of its column, as a `DECIMAL` of 18 digits or fewer already did: `1.5` in a `DECIMAL(28,12)`
+  column reads as `1.500000000000`. The values compare equal, but `ToString()` and serialised output now show the
+  trailing zeros. This applies when the digits fit the 96 bits of `System.Decimal` and the column's scale is 28 or
+  less; larger values are rounded as before.
+- Fix split queries whose `Skip`/`Take` page sits in a joined subquery returning empty or incomplete collections,
+  with no error. EF Core 10.0.16 and 11.0.1 add the key ordering that makes each split command choose the same rows
+  only to the outer query, so a subquery ordered by a non-unique column, such as `OrderBy(p => p.Name).Take(10)`
+  followed by a reference navigation, or a lateral `Take` after `SelectMany`, could choose different rows in each
+  command (dotnet/efcore#39206). The provider now copies that ordering into the paged subquery, as EF's own fix on
+  `release/10.0` does, so the change has no effect once EF ships it. Single queries are unchanged. DuckDB 2.0.1
+  exposed the problem, but DuckDB 1.5 gave no ordering guarantee either. Four split-include tests that were
+  skipped now run.
+- Build against EF Core 10.0.16 and 11.0.1, and require them as the minimum: EF10 packages now depend on
+  `[10.0.16, 10.1.0)` and EF11 packages on `[11.0.1, 11.1.0)`. The `dotnet-ef` tool manifests move to the same
+  versions.
+- Fix concurrent DuckLake contexts in one process on the same local metadata file. Each connection used its own
+  DuckDB instance and attached the single-client file independently, so concurrent contexts did not see each
+  other's commits and DuckLake could not report their conflicts. Several migrators could all claim the migrations
+  lock and apply the same migrations, the lock could be left held, and the metadata could be corrupted. Writable
+  contexts for the same file now share one in-memory host instance with a single attachment, released when the last
+  of their connections is disposed, and attaching the catalog is serialised, so concurrent contexts can also create
+  a new catalog. `Exists()` reports a missing local metadata file without opening a probe instance.
+  `ConfigureConnection(...)` now runs on the shared instance for each connection, so it must be idempotent,
+  such as `CREATE OR REPLACE SECRET`. Read-only and snapshot contexts, named-secret catalogs and explicit hosts are
+  unchanged. This also fixes the intermittent `DuckLakeMigrationsTests` lock timeout in CI.
+
 ## 1.36.1
 
 - Documentation only, no code changes: the README now explains running Dapper or ADO.NET on the context's

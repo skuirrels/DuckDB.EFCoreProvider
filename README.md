@@ -159,7 +159,9 @@ unavailable in this profile. See the complete
 DuckLake reads can scale across separate read-only contexts and connections attached to the same catalog when the
 metadata backend supports the required client concurrency. Use one `DbContext` per concurrent operation; a context
 is not thread-safe. PostgreSQL metadata supports multiple local or remote clients, while a DuckDB metadata file is a
-single-client profile. `ReadOnly()` controls one attachment and does not create a replica or add application locking.
+single-client profile: one process, whose writable contexts for the file share one DuckDB host instance
+([details](docs/DUCKLAKE.md#concurrency-and-read-scaling)). `ReadOnly()` controls one attachment and does not create
+a replica or add application locking.
 
 ## Experimental Quack profile
 
@@ -1395,7 +1397,7 @@ DuckDB: a delete that overlaps an update wins. See the
 
 ## Compatibility
 
-The shared source builds for EF Core 10.0.10 on `net10.0` and EF Core 11.0.0 on `net11.0`. Both package families are stable releases. The existing package names retain EF10 on both .NET 10 and .NET 11; opt into EF11 with `DuckDB.EFCoreProvider.EF11` (and `DuckDB.EFCoreProvider.EF11.NTS` for spatial support). See [shared development and package selection](docs/EF10-EF11-SUPPORT.md). DuckDB is an embedded analytical database, so some relational features differ from server databases. Unsupported DuckDB features should fail clearly or be documented as provider limitations.
+The shared source builds for EF Core 10.0.16 on `net10.0` and EF Core 11.0.1 on `net11.0`. Both package families are stable releases. The existing package names retain EF10 on both .NET 10 and .NET 11; opt into EF11 with `DuckDB.EFCoreProvider.EF11` (and `DuckDB.EFCoreProvider.EF11.NTS` for spatial support). See [shared development and package selection](docs/EF10-EF11-SUPPORT.md). DuckDB is an embedded analytical database, so some relational features differ from server databases. Unsupported DuckDB features should fail clearly or be documented as provider limitations.
 
 For the full feature support matrix, the DuckDB engine limitations, and the roadmap, see
 [docs/CAPABILITY-MAP.md](docs/CAPABILITY-MAP.md). For the `dotnet ef` migrations workflow and its

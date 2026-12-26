@@ -5,10 +5,10 @@ implementation and shared tests; use target-specific code only for EF API or beh
 
 | Target | EF Core packages and dotnet-ef | Test framework |
 | --- | --- | --- |
-| net10.0 | 10.0.10 | xUnit v2 |
-| net11.0 | 11.0.0 | xUnit v3, VSTest runner |
+| net10.0 | 10.0.16 | xUnit v2 |
+| net11.0 | 11.0.1 | xUnit v3, VSTest runner |
 
-EF11 builds against stable EF Core 11.0.0 and allows 11.0.x servicing updates. Both package families are
+EF11 builds against stable EF Core 11.0.1 and allows 11.0.x servicing updates. Both package families are
 stable and share one version number.
 The package families are separate:
 
@@ -89,8 +89,8 @@ generates a migration and compiled model, builds them, and executes a consumer a
 - Package identity selects EF. The EF10 family contains only `net10.0` assets, which NuGet can also select
   for `net11.0` applications without changing their EF major. The EF11 family contains only `net11.0` assets.
   A .NET framework upgrade therefore does not implicitly opt an EF10 consumer into EF11.
-- EF10 dependencies permit `10.0.x` servicing patches starting at `10.0.10`. EF11 dependencies permit `11.0.x`
-  servicing patches starting at `11.0.0`. Incompatible explicit EF references produce NuGet dependency diagnostics.
+- EF10 dependencies permit `10.0.x` servicing patches starting at `10.0.16`. EF11 dependencies permit `11.0.x`
+  servicing patches starting at `11.0.1`. Incompatible explicit EF references produce NuGet dependency diagnostics.
 - EF11 uses new JSON mapping bases and expression/metadata contracts. Conditional adaptations stay in
   existing integration boundaries. Each family validates its package API against its own last published
   release; EF11 uses `1.30.0-preview.1` / `1.1.0-preview.2`. No cross-target mapping suppressions are needed.
