@@ -28,4 +28,40 @@ public class DuckDBRelationalTransaction : RelationalTransaction
     ///     Returns <see langword="false" />, because DuckDB does not support savepoints.
     /// </summary>
     public override bool SupportsSavepoints => false;
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     Throws when an earlier error has aborted the transaction, instead of reporting a commit that saved nothing.
+    /// </remarks>
+    public override void Commit()
+    {
+        if (IsExternal(out var transaction))
+        {
+            DuckDBDbTransactionWrapper.ThrowIfAborted(transaction);
+        }
+
+        base.Commit();
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     Throws when an earlier error has aborted the transaction, instead of reporting a commit that saved nothing.
+    /// </remarks>
+    public override async Task CommitAsync(CancellationToken cancellationToken = default)
+    {
+        if (IsExternal(out var transaction))
+        {
+            await DuckDBDbTransactionWrapper.ThrowIfAbortedAsync(transaction, cancellationToken).ConfigureAwait(false);
+        }
+
+        await base.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    // A transaction started by the application on the driver's connection and passed to UseTransaction. The provider's
+    // own transactions are wrapped and check themselves, also when they are committed through GetDbTransaction().
+    private bool IsExternal(out DbTransaction transaction)
+    {
+        transaction = this.GetDbTransaction();
+        return transaction is not DuckDBDbTransactionWrapper;
+    }
 }
