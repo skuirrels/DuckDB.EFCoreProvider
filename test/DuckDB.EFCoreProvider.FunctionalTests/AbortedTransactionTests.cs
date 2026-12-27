@@ -97,7 +97,7 @@ public class AbortedTransactionTests : DuckDBTestBase
         await using var connection = new DuckDBConnection($"DataSource={DbPath}");
         await connection.OpenAsync();
         await using var context = new ItemContext(
-            new DbContextOptionsBuilder<ItemContext>().UseDuckDB(connection).Options);
+            CreateOptionsBuilder().UseDuckDB(connection).Options);
 
         await using (var dbTransaction = await connection.BeginTransactionAsync())
         {
@@ -171,6 +171,10 @@ public class AbortedTransactionTests : DuckDBTestBase
         Assert.Equal(["committing", "failed"], interceptor.Events);
     }
 
+    private static DbContextOptionsBuilder<ItemContext> CreateOptionsBuilder()
+        => new DbContextOptionsBuilder<ItemContext>()
+            .ConfigureWarnings(warnings => warnings.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning));
+
     private static Task CommitAsync(IDbContextTransaction transaction, bool async)
         => async ? transaction.CommitAsync() : Task.Run(transaction.Commit);
 
@@ -194,7 +198,7 @@ public class AbortedTransactionTests : DuckDBTestBase
 
         public async Task<ItemContext> CreateAsync(params IInterceptor[] interceptors)
         {
-            var builder = new DbContextOptionsBuilder<ItemContext>().AddInterceptors(interceptors);
+            var builder = CreateOptionsBuilder().AddInterceptors(interceptors);
             if (duckLake)
             {
                 Directory.CreateDirectory(Path.Combine(_root, "data"));
