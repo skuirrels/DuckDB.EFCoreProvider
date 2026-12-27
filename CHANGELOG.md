@@ -2,6 +2,15 @@
 
 All notable changes to `DuckDB.EFCoreProvider` are documented here. The package follows [semantic versioning](VERSIONING.md); the same notes ship in the NuGet package's release notes.
 
+## Unreleased
+
+- Committing a transaction that DuckDB has aborted now throws a `DuckDBException`. When an application caught an error,
+  such as a constraint violation, inside its own transaction and then called `Commit`, DuckDB rolled everything back
+  but reported success, so the writes made before the error were lost silently. This applies to native, DuckLake and
+  Quack transactions, to `GetDbTransaction()`, and to `UseTransaction` when EF Core commits. The transaction can still
+  be rolled back or disposed afterwards. Each commit runs one extra trivial statement, about 0.03 ms locally and one
+  more round trip over Quack.
+
 ## 1.37.0
 
 These packages still include DuckDB 1.5.6. The release prepares the provider for DuckDB 2.0 from the same source: it
