@@ -248,8 +248,8 @@ EF's `release/10.0` but not in 10.0.16 or 11.0.1; the provider works around it i
 DuckDB 2.0 costs about twice as much per statement as 1.5.6 ([#27574](https://github.com/duckdb/duckdb/issues/27574),
 [#25301](https://github.com/duckdb/duckdb/issues/25301), [#27634](https://github.com/duckdb/duckdb/issues/27634)).
 **DuckDB 2.0.1 does not fix it.** The fix for `EXECUTE` of a reused prepared plan,
-[#27506](https://github.com/duckdb/duckdb/pull/27506), merged to `main` (2.1 development) and is not in `v2.0.1`;
-[#24696](https://github.com/duckdb/duckdb/pull/24696) was already in 2.0.0. The 2.0.1 release notes contain no
+[#27506](https://github.com/duckdb/duckdb/pull/27506), is in `v2.0.1` but helps only a statement whose plan is reused,
+which excludes any statement that reads a table; [#24696](https://github.com/duckdb/duckdb/pull/24696) was already in 2.0.0. The 2.0.1 release notes contain no
 per-statement or parser fix; their performance items are COPY batch sizing, freeing buffers after partial-block copies,
 multi-file statistics lookup and greedy join ordering.
 
@@ -312,6 +312,84 @@ Files written by 2.0.1 were then opened with 1.5.6:
 
 `DuckLakeVersion(...)` works end to end on 2.0.1. The released DuckLake build accepts `1.0` and `1.1`, defaults to 1.1,
 and no longer uses `1.1-dev1`.
+
+## Further changes needed for 2.x (27 December 2026)
+
+Both release branches held the same source, so 1.5.6 and 2.0.1 were compared under one provider build (Apple M4 Pro,
+net10.0, EF Core 10). Large scans and joins with the database kept open took 0.65 to 1.09 times as long on 2.0.1. The
+slowdown is in opening a database and in preparing each statement.
+
+### Release blocker: a committed update can be lost
+
+[duckdb#30811](https://github.com/duckdb/duckdb/issues/30811) was reproduced through `SaveChanges` on 2.0.1; 1.5.6 is
+not affected. An update that gives a `NULL` string a value is gone after a restart if the process ended without closing
+the database. It needs a secondary index on the table, `NULL`s and values in the column at the last checkpoint, and a
+row inserted after that checkpoint. The same update is kept when each context closes the database.
+
+| Setting on 2.0.1 | Update kept |
+|---|---|
+| Default, or `storage_compatibility_version=v1.5.0` | No |
+| `storage_compatibility_version=v1.2.0`, or `force_compression=uncompressed` | Yes |
+| `disabled_compression_methods=dict_fsst` | No |
+
+It is fixed on DuckDB `main` ([#30071](https://github.com/duckdb/duckdb/pull/30071)), which has no backport label, and
+was still present on `v2.0-cyanoptera` on 27 December. 2.0.2 is planned for 13 January 2027. Do not publish 2.x until
+the bundled engine passes a test for this case.
+
+### Where the time goes
+
+C API, no .NET code. Opening `:memory:` costs the same as a file, and `threads=1` or disabling extension autoload makes
+no useful difference: the time is spent registering built-in functions and bundled extensions
+([#27005](https://github.com/duckdb/duckdb/issues/27005)).
+
+| Step | 1.5.6 | 2.0.1 |
+|---|---:|---:|
+| Open and close a database | 3.0 ms | 6.4 ms |
+| One-row insert: prepare / execute | 28 / 37 us | 88 / 47 us |
+| One-row insert with a reused statement | 37 us | 41 us |
+| One-row update by key: prepare / execute | 12 / 87 us | 118 / 163 us |
+| One-row select by key: prepare / execute | 16 / 53 us | 106 / 94 us |
+
+### Work items
+
+| # | Change | Evidence | Severity |
+|---|---|---|---|
+| P1 | Regression test for #30811, run against the engine that 2.x bundles | Reproduced | **Blocker** |
+| P2 | Reuse prepared statements for repeated SQL on an open connection. Built in the driver as `DuckDBConnection.MaxAutoPrepare`, off by default, on a branch that is not merged. The provider then has to set it. For 2.0.1 and later only | Measured in the table below | **High** |
+| P3 | Report a commit that saved nothing. Fixed: the provider checks before each commit, so `Commit()` throws. Before, if the application caught an error inside its own transaction and committed, `Commit()` succeeded and the earlier writes were gone. 1.5.6 aborts a transaction after an error while a statement runs, such as a constraint violation; 2.0.1 after any error ([#30180](https://github.com/duckdb/duckdb/issues/30180)) | Reproduced on both | **High** |
+| P4 | An opt-in way to keep a native database open between contexts. Not before P1 passes: it leaves writes in the WAL for longer, which is what #30811 needs | A one-row query takes 0.22 ms instead of 7.0 ms | Medium |
+| P5 | Re-measure on 2.0.2, which should stop planning one-shot reads twice ([#29681](https://github.com/duckdb/duckdb/pull/29681)) | Backport is on the 2.0 branch | Medium |
+
+Microseconds per row for P2, best of three rounds of 2,000 rows (two rounds without the `decimal` column), with a table of
+five columns and results checked after each step. The statement is kept from its second use.
+
+| Operation | 1.5.6 | 2.0.1 | 2.0.1 reused |
+|---|---:|---:|---:|
+| `SaveChanges` insert, generated key | 133 | 254 | 147 |
+| The same without the `decimal` column | 99 | 168 | 68 |
+| `SaveChanges` update | 100 | 209 | 123 |
+| `SaveChanges` delete | 93 | 248 | 147 |
+| Query by key, open connection | 104 | 255 | 142 |
+| Query by key, new context each time | 126 | 279 | 277 |
+| Batched insert | 17 | 27 | 16 |
+| Batched update / delete | 14 / 11 | 24 / 16 | 25 / 16 |
+
+Reuse is not safe on 1.5.6: a kept statement can miss rows committed after it was planned. For example, a prepared
+`SELECT`, `UPDATE` or `DELETE ... WHERE s IS NULL` keeps matching nothing if the column held no `NULL` when it was
+prepared. This also affects `DuckDBCommand.Prepare()` on 1.5.6. The provider does not call it.
+
+The driver's 2.0 branch also returns other .NET types than 1.5.8 does, which the provider has to follow: the time of a
+`TIMETZ` is a `DuckDBTimeOnly` (a compile error today), a BLOB is a `byte[]`, a HUGEINT is an `Int128`, and a fraction
+read as an integer throws.
+
+### Checked, no change needed
+
+- Quack: [duckdb-quack#282](https://github.com/duckdb/duckdb-quack/issues/282) runs a prepared remote statement twice
+  on 2.0.1. The provider binds the SQL as a parameter and is not affected: three remote inserts wrote three rows and three
+  `nextval` calls returned 1, 2 and 3.
+- The C API v2 can run a parameterised statement without a separate prepare, but DuckDB marks it as
+  [not yet stable](https://duckdb.org/docs/2.0/clients/c/overview#c-api-v2).
+- No engine setting was found that caches parsed or planned statements.
 
 ## Recommended plan
 
