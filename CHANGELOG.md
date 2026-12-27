@@ -2,7 +2,7 @@
 
 All notable changes to `DuckDB.EFCoreProvider` are documented here. The package follows [semantic versioning](VERSIONING.md); the same notes ship in the NuGet package's release notes.
 
-## Unreleased
+## 1.37.1
 
 - Committing a transaction that DuckDB has aborted now throws a `DuckDBException`. When an application caught an error,
   such as a constraint violation, inside its own transaction and then called `Commit`, DuckDB rolled everything back
