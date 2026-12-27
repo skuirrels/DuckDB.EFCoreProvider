@@ -787,6 +787,45 @@ public sealed class QuackProfileTests : DuckDBTestBase
         }
     }
 
+    [QuackIntegrationFact]
+    public async Task Quack_commit_after_an_error_never_reports_success_for_rows_that_were_not_saved()
+    {
+        await using var serverContext = new QuackContext(QuackServerOptions<QuackContext>());
+        await using var server = await StartIntegrationServerAsync(serverContext);
+        await serverContext.Database.ExecuteSqlRawAsync("CREATE TABLE commit_probe (id INTEGER)");
+        await using var client = new SchemaQuackContext(QuackClientOptions<SchemaQuackContext>());
+        await client.Database.OpenConnectionAsync();
+
+        await using (var transaction = await client.Database.BeginTransactionAsync())
+        {
+            await ExecuteAsync("INSERT INTO commit_probe VALUES (1)");
+            await Assert.ThrowsAsync<DuckDBException>(() => ExecuteAsync("SELECT CAST('x' AS INTEGER)"));
+            await Assert.ThrowsAsync<DuckDBException>(() => transaction.CommitAsync());
+        }
+
+        Assert.Equal(0, await StoredRowsAsync());
+
+        await using (var transaction = await client.Database.BeginTransactionAsync())
+        {
+            await ExecuteAsync("INSERT INTO commit_probe VALUES (1)");
+            await transaction.CommitAsync();
+        }
+
+        Assert.Equal(1, await StoredRowsAsync());
+
+        async Task ExecuteAsync(string sql)
+        {
+            await using var command = client.Database.GetDbConnection().CreateCommand();
+            command.CommandText = sql;
+            await command.ExecuteNonQueryAsync();
+        }
+
+        Task<int> StoredRowsAsync()
+            => serverContext.Database
+                .SqlQueryRaw<int>("SELECT count(*)::INTEGER AS \"Value\" FROM commit_probe")
+                .SingleAsync();
+    }
+
     [ConditionalTheory]
     [InlineData("nextval('dimensions_id_seq')", true)]
     [InlineData("(main.NEXTVAL('s') + 1)", true)]
