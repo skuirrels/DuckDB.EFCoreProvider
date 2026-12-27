@@ -1334,6 +1334,18 @@ rather than failing. (For an in-memory database — `Data Source=:memory:` — s
 For the relationship between concurrent `DbContext` instances, a continuous bulk writer, and the shared thread
 budget, see the [native DuckDB concurrency guide](docs/NATIVE-DUCKDB-CONCURRENCY.md).
 
+### Errors inside a transaction
+
+A failed statement aborts the whole DuckDB transaction, and DuckDB has no savepoints. If you catch an error such as a
+constraint violation inside your own transaction, the changes made before it are lost too. DuckDB itself answers a
+later `COMMIT` with success and rolls back. The provider checks first, so `Commit()` and `CommitAsync()` throw a
+`DuckDBException` (`Current transaction is aborted`) instead. Roll back or dispose the transaction, then run the whole
+unit of work again.
+
+DuckDB 1.5 keeps the transaction after errors found before a statement runs, such as a missing table; DuckDB 2.0 aborts
+it after any error. A `COMMIT` sent as SQL, or a transaction committed on the driver's own `DbTransaction` without EF
+Core, is not checked.
+
 ### Retry write-write conflicts
 
 DuckDB uses optimistic concurrency control. When two transactions change the same row or catalog entry, the later

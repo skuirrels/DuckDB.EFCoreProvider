@@ -74,6 +74,7 @@ production_gate_patterns=(
     StructDesignTimeWorkflowTests
     NativeAotWorkflowTests
     RetryingExecutionStrategyTests
+    AbortedTransactionTests
     HiLoKeyGenerationTests
     DuckLakeLocalCatalogHostTests
 )

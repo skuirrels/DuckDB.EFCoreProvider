@@ -273,22 +273,6 @@ public class DuckDBRelationalConnection : RelationalConnection, IDuckDBRelationa
             ? isolationLevel
             : IsolationLevel.Unspecified;
 
-    /// <summary>
-    ///     Wraps a <see cref="DbTransaction" /> to expose a concrete <see cref="IsolationLevel" /> because
-    ///     DuckDB.NET reports <see cref="IsolationLevel.Unspecified" /> for all transactions.
-    /// </summary>
-    private sealed class DuckDBDbTransactionWrapper(DbTransaction inner, IsolationLevel isolationLevel) : DbTransaction
-    {
-        public override IsolationLevel IsolationLevel { get; } = isolationLevel;
-        protected override DbConnection DbConnection => inner.Connection!;
-        public override void Commit() => inner.Commit();
-        public override void Rollback() => inner.Rollback();
-        public override Task CommitAsync(CancellationToken cancellationToken = default) => inner.CommitAsync(cancellationToken);
-        public override Task RollbackAsync(CancellationToken cancellationToken = default) => inner.RollbackAsync(cancellationToken);
-        protected override void Dispose(bool disposing) { if (disposing) inner.Dispose(); }
-        public override ValueTask DisposeAsync() => inner.DisposeAsync();
-    }
-
     public virtual IDuckDBRelationalConnection CreateReadOnlyConnection()
     {
         if (_encryptedDatabase is not null)
