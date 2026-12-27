@@ -1,11 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Version>1.37.0</Version>
+    <Version>1.37.1</Version>
     <PackageVersion>$(Version)</PackageVersion>
     <PackageId>DuckDB.EFCoreProvider</PackageId>
     <PackageId Condition="'$(DuckDBIsEF11)' == 'true'">DuckDB.EFCoreProvider.EF11</PackageId>
-    <FileVersion>1.37.0.0</FileVersion>
+    <FileVersion>1.37.1.0</FileVersion>
     <Authors>skuirrels</Authors>
     <Description>DuckDB, DuckLake and Parquet provider for Entity Framework Core 10, for analytics at cloud scale. Targets .NET 10 and also runs on .NET 11. For EF Core 11, use DuckDB.EFCoreProvider.EF11.</Description>
     <Description Condition="'$(DuckDBIsEF11)' == 'true'">DuckDB, DuckLake and Parquet provider for Entity Framework Core 11, for analytics at cloud scale. Targets .NET 11. For EF Core 10, use DuckDB.EFCoreProvider.</Description>
@@ -24,9 +24,13 @@
     <NoWarn>$(NoWarn);EF1001;EF9100;CS1591</NoWarn>
     <IsPackable>true</IsPackable>
     <!-- Compare the packed public API against the last published release (see Directory.Build.props). -->
-    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' != 'true'">1.36.4</PackageValidationBaselineVersion>
-    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' == 'true'">1.36.4</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' != 'true'">1.37.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion Condition="'$(DuckDBIsEF11)' == 'true'">1.37.0</PackageValidationBaselineVersion>
     <PackageReleaseNotes>
+1.37.1 (EF10 and EF11)
+- Committing a transaction that DuckDB has aborted now throws a DuckDBException. When an application caught an error, such as a constraint violation, inside its own transaction and then called Commit, DuckDB rolled everything back but reported success, so the writes made before the error were lost silently. This applies to native, DuckLake and Quack transactions, to GetDbTransaction(), and to UseTransaction when EF Core commits. The transaction can still be rolled back or disposed afterwards.
+- Each commit runs one extra trivial statement, about 0.03 ms locally and one more round trip over Quack.
+
 1.37.0 (EF10 and EF11)
 - These packages still include DuckDB 1.5.6. This release prepares the provider for DuckDB 2.0: it reads the version of the loaded native library once and uses 2.0 features only when that library is DuckDB 2.0 or later.
 - Add StorageCompatibilityVersion("v1.5.0"), which sets the storage format of new native and encrypted database files, so that files created by an application on DuckDB 2.0 can be opened by DuckDB 1.5. Encrypted databases reject versions below v1.5.0, which would downgrade the encryption scheme.
