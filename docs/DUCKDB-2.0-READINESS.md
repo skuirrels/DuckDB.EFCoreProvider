@@ -330,11 +330,15 @@ row inserted after that checkpoint. The same update is kept when each context cl
 |---|---|
 | Default, or `storage_compatibility_version=v1.5.0` | No |
 | `storage_compatibility_version=v1.2.0`, or `force_compression=uncompressed` | Yes |
-| `disabled_compression_methods=dict_fsst` | No |
+| `SET GLOBAL disabled_compression_methods='dict_fsst'` before the checkpoint | Yes |
+| `disabled_compression_methods=dict_fsst` in the connection string, which 2.0.1 ignores without an error | No |
 
 It is fixed on DuckDB `main` ([#30071](https://github.com/duckdb/duckdb/pull/30071)), which has no backport label, and
-was still present on `v2.0-cyanoptera` on 27 December. 2.0.2 is planned for 13 January 2027. Do not publish 2.x until
-the bundled engine passes a test for this case.
+was still present on `v2.0-cyanoptera` on 27 December. 2.0.2 is planned for 13 January 2027.
+
+`WalRecoveryTests` covers this case for `SaveChanges` and `ExecuteUpdate`. It passes on 1.5.6 and fails on 2.0.1. It is
+part of the production gate and is not skipped for any engine, so CI fails on a branch that bundles an affected DuckDB. Do
+not publish 2.x until it passes.
 
 ### Where the time goes
 
@@ -354,7 +358,7 @@ no useful difference: the time is spent registering built-in functions and bundl
 
 | # | Change | Evidence | Severity |
 |---|---|---|---|
-| P1 | Regression test for #30811, run against the engine that 2.x bundles | Reproduced | **Blocker** |
+| P1 | Bundle an engine without #30811. `WalRecoveryTests` is in place and fails on 2.0.1 | Reproduced | **Blocker** |
 | P2 | Reuse prepared statements for repeated SQL on an open connection. Built in the driver as `DuckDBConnection.MaxAutoPrepare`, off by default, on a branch that is not merged. The provider then has to set it. For 2.0.1 and later only | Measured in the table below | **High** |
 | P3 | Report a commit that saved nothing. Fixed: the provider checks before each commit, so `Commit()` throws. Before, if the application caught an error inside its own transaction and committed, `Commit()` succeeded and the earlier writes were gone. 1.5.6 aborts a transaction after an error while a statement runs, such as a constraint violation; 2.0.1 after any error ([#30180](https://github.com/duckdb/duckdb/issues/30180)) | Reproduced on both | **High** |
 | P4 | An opt-in way to keep a native database open between contexts. Not before P1 passes: it leaves writes in the WAL for longer, which is what #30811 needs | A one-row query takes 0.22 ms instead of 7.0 ms | Medium |
