@@ -29,6 +29,8 @@
 
 > **Workload scope:** DuckDB is a single-writer, embedded analytical engine. This provider is intended for analytics, reporting, embedded or edge stores, and Parquet-backed querying. It is not a replacement for a high-concurrency OLTP server database. See [Compatibility](#compatibility) and the [native DuckDB concurrency guide](docs/NATIVE-DUCKDB-CONCURRENCY.md).
 
+> **Why is there no 2.x release yet?** DuckDB 2.0.0 and 2.0.1 have a [bug that can silently lose a committed update](https://github.com/duckdb/duckdb/issues/30811) when a process ends without closing its database. Provider 2.x will bundle DuckDB 2.0, so it is on hold until a DuckDB release fixes this. Provider 1.x bundles DuckDB 1.5.6, which is not affected, and is still maintained. See [2.x release status](https://github.com/skuirrels/DuckDB.EFCoreProvider/blob/main/VERSIONING.md#2x-release-status).
+
 ## Getting started
 
 EF11 support is available through the `DuckDB.EFCoreProvider.EF11` package family.
