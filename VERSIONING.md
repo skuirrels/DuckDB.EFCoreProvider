@@ -43,9 +43,31 @@ Provider 1.x and 2.x are maintained side by side, one line for each DuckDB major
   `IDuckDBEngineCapabilities`, so the lines differ only in their driver, version, validation baselines and release notes.
 - Prepare each release on its release branch and tag it there. Copy its changelog entry to `main`.
 - Once 2.x is stable, publish 1.x GitHub releases with `--latest=false`.
-- `release/2.x` starts from `v1.37.0` and cannot publish yet. Its first release needs a `Skuirrels.DuckDB.NET.Data.Full`
-  package that bundles DuckDB 2.0.1 and includes the changes from driver 1.5.8. Until its version is raised to 2.0.0,
-  the publish workflow rejects a `v2.0.0` tag.
+- `release/2.x` starts from `v1.37.0` and cannot publish yet; see [2.x release status](#2x-release-status). Until its
+  version is raised to 2.0.0, the publish workflow rejects a `v2.0.0` tag.
+
+### 2.x release status
+
+Last checked: 29 December 2026.
+
+There is no 2.x release yet, because two things are missing:
+
+1. **A DuckDB 2.0 release without a known data-loss bug.** In DuckDB 2.0.0 and 2.0.1, a committed `UPDATE` that replaces
+   a `NULL` in a text, JSON or binary column can be lost when the process ends without closing the database, for example
+   when it is killed. There is no error. It affects tables with a secondary index, and only some patterns of writes. See
+   [duckdb/duckdb#30811](https://github.com/duckdb/duckdb/issues/30811). DuckDB's development branch has the fix, but no
+   release does. DuckDB 2.0.2 is planned for 13 January 2027, and the fix is not confirmed for it.
+2. **A driver package that bundles that release.** The newest 2.x `Skuirrels.DuckDB.NET.Data.Full` package is 2.0.0, which
+   bundles DuckDB 2.0.0. The new package must also include the changes from driver 1.5.8.
+
+Until then:
+
+- Use provider 1.x. It bundles DuckDB 1.5.6, which does not have this bug, and still receives features and fixes.
+- Do not override the driver with a 2.0 package or load a DuckDB 2.0.0 or 2.0.1 library yourself. Either brings the bug
+  into your application.
+
+`WalRecoveryTests` reproduces the bug through EF Core. It is part of the production test gate, so CI fails on any branch
+that bundles an affected DuckDB. The [2.0 readiness analysis](docs/DUCKDB-2.0-READINESS.md#release-blocker-a-committed-update-can-be-lost) has the details.
 
 ## EF Core alignment
 
