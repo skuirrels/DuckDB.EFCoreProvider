@@ -1,0 +1,10 @@
+Package {
+    name: "provider_comparison"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "duckdb.sys", allow_ffi: true }
+        Dep { name: "duckdb.driver", allow_ffi: true }
+        Dep { name: "duckdb.provider", allow_ffi: true }
+    ]
+    ffi: Ffi {}
+}

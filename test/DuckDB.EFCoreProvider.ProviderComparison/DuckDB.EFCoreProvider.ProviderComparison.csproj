@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- EF Core half of the comparison with DuckDB.BloodProvider. Run it through scripts/bench-blood-provider.sh. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <AssemblyName>DuckDB.EFCoreProvider.ProviderComparison</AssemblyName>
+    <RootNamespace>DuckDB.EFCoreProvider.ProviderComparison</RootNamespace>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\DuckDB.EFCoreProvider\DuckDB.EFCoreProvider.csproj" />
+  </ItemGroup>
+
+</Project>
