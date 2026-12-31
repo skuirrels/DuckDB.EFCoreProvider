@@ -1,0 +1,302 @@
+namespace provider_comparison
+
+// Blood half of the comparison. scripts/bench-blood-provider.sh copies this package into a checkout of
+// DuckDB.BloodProvider and builds it there.
+//
+// Usage: <directory> <workload | idle | check | cold> [warm-up seconds]
+//
+// Keep the workloads, table shape, timing loop and output lines identical to ../../Program.cs.
+
+const ROW_COUNT: u64 = 100000
+const SAVE_COUNT: u64 = 1000
+const UPSERT_COUNT: u64 = 10000
+const SAMPLE_COUNT: u64 = 10
+const LOOKUPS_PER_SAMPLE: u64 = 200
+
+pub struct TypedRow {
+    pub id: i32
+    pub name: str
+    pub value: f64
+    pub active: bool
+}
+
+pub struct State {
+    pub rows: Vec<Map<str, duckdb.driver.DuckDbValue>>
+    pub adds: Vec<Map<str, duckdb.driver.DuckDbValue>>
+    pub tracker: duckdb.provider.ChangeTracker
+    pub next: u64
+    pub increment: f64
+}
+
+priv fn entity() -> duckdb.provider.EntityMeta {
+    duckdb.provider.EntityMeta.table("rows")
+        .with_column(duckdb.provider.ColumnDef.new("Id", "INTEGER").as_primary_key())
+        .with_column(duckdb.provider.ColumnDef.new("Name", "VARCHAR"))
+        .with_column(duckdb.provider.ColumnDef.new("Value", "DOUBLE"))
+        .with_column(duckdb.provider.ColumnDef.new("Active", "BOOLEAN"))
+}
+
+priv fn build(from: u64, count: u64, extra: f64) -> Vec<Map<str, duckdb.driver.DuckDbValue>> {
+    let out = Vec.with_capacity<Map<str, duckdb.driver.DuckDbValue>>(count)
+    for i in from..(from + count) {
+        let m = Map.new<str, duckdb.driver.DuckDbValue>()
+        m.insert("Id", .Int32(i.to_i32()))
+        m.insert("Name", .Varchar("row-${i}"))
+        m.insert("Value", .Double(i.to_f64() * 1.5 + extra))
+        m.insert("Active", .Bool(i % 2 == 0))
+        out.push(move m)
+    }
+    out
+}
+
+// Half of these rows exist in the target table and half are new.
+priv fn upsert_rows() -> Vec<Map<str, duckdb.driver.DuckDbValue>> {
+    build(ROW_COUNT - UPSERT_COUNT / 2 + 1, UPSERT_COUNT, 1.0)
+}
+
+priv fn rows_query() -> duckdb.provider.QueryBuilder {
+    duckdb.provider.QueryBuilder.from_table("rows").select([
+        duckdb.provider.select_expr(duckdb.provider.col("Id")),
+        duckdb.provider.select_expr(duckdb.provider.col("Name")),
+        duckdb.provider.select_expr(duckdb.provider.col("Value")),
+        duckdb.provider.select_expr(duckdb.provider.col("Active")),
+    ])
+}
+
+// Maps every row to a typed struct, because EF Core also returns typed entities.
+priv fn read_typed(ctx: duckdb.provider.DbContext, q: duckdb.provider.QueryBuilder) -> Vec<TypedRow> needs { duckdb.sys.DuckDbApi, std.Unsafe } fails { duckdb.provider.ProviderError } {
+    let r = ctx.execute_query(q)?
+    defer r.close()
+    let out: Vec<TypedRow> = []
+    while r.next_row()? is .Some(v) {
+        out.push(TypedRow {
+            id: match v[0] { .Int32(x) => x, _ => 0 }
+            name: match v[1] { .Varchar(x) => x.clone(), _ => "" }
+            value: match v[2] { .Double(x) => x, _ => 0.0 }
+            active: match v[3] { .Bool(x) => x, _ => false }
+        })
+    }
+    out
+}
+
+priv fn read_one(ctx: duckdb.provider.DbContext, id: i32) -> Vec<TypedRow> needs { duckdb.sys.DuckDbApi, std.Unsafe } fails { duckdb.provider.ProviderError } {
+    read_typed(ctx, rows_query().filter(duckdb.provider.col("Id").eq(duckdb.provider.param(.Int32(id)))))?
+}
+
+priv fn reset(ctx: duckdb.provider.DbContext, count: u64) needs { duckdb.sys.DuckDbApi, std.Unsafe } fails { duckdb.provider.ProviderError } {
+    let _ = ctx.execute_sql("DROP TABLE IF EXISTS rows")?
+    let _ = ctx.execute_sql("CREATE TABLE rows (\"Id\" INTEGER PRIMARY KEY, \"Name\" VARCHAR NOT NULL, \"Value\" DOUBLE NOT NULL, \"Active\" BOOLEAN NOT NULL)")?
+    if count > 0 {
+        let end = count + 1
+        let _ = ctx.execute_sql("INSERT INTO rows SELECT i::INTEGER, 'row-' || i, i * 1.5, i % 2 = 0 FROM range(1, ${end}) t(i)")?
+    }
+    let _ = ctx.execute_sql("CHECKPOINT")?
+}
+
+// Not timed. Runs once before the first iteration.
+priv fn setup(name: str, ctx: duckdb.provider.DbContext, mut st: State) needs { duckdb.sys.DuckDbApi, std.Unsafe } fails { duckdb.provider.ProviderError } {
+    match name {
+        "bulk_insert" => { st.rows = build(1, ROW_COUNT, 0.0) },
+        "save_insert" | "save_insert_batched" | "save_update" | "save_update_batched" => { st.rows = build(1, SAVE_COUNT, 0.0) },
+        "upsert" => { st.rows = upsert_rows() },
+        "read" | "filtered_read" | "point_lookup" => reset(ctx, ROW_COUNT)?,
+        "group_by" => {
+            let _ = ctx.execute_sql("CREATE TABLE facts AS SELECT i::INTEGER AS \"Id\", (i % 100)::INTEGER AS \"Grp\", (i % 1000) * 0.25::DOUBLE AS \"Amount\" FROM range(2000000) t(i)")?
+        },
+        _ => {},
+    }
+}
+
+// Not timed. Runs before every iteration.
+priv fn prepare(name: str, ctx: duckdb.provider.DbContext, mut st: State) needs { duckdb.sys.DuckDbApi, std.Unsafe } fails { duckdb.provider.ProviderError } {
+    match name {
+        "bulk_insert" | "bulk_insert_with_build" => reset(ctx, 0)?,
+        "save_insert" | "save_insert_batched" => {
+            reset(ctx, 0)?
+            st.tracker = duckdb.provider.ChangeTracker.new()
+            st.adds = st.rows.clone()
+        },
+        "save_update" | "save_update_batched" => {
+            reset(ctx, SAVE_COUNT)?
+            st.tracker = duckdb.provider.ChangeTracker.new()
+            for i in 0..st.rows.len() {
+                let _ = st.tracker.attach_unchanged("rows", st.rows[i].clone())
+            }
+            st.increment = st.increment + 1.0
+        },
+        "upsert" => reset(ctx, ROW_COUNT)?,
+        _ => {},
+    }
+}
+
+// Timed.
+priv fn operation(name: str, ctx: duckdb.provider.DbContext, ent: duckdb.provider.EntityMeta, mut st: State) -> u64 needs { duckdb.sys.DuckDbApi, duckdb.provider.DbDiagnostics, std.Unsafe } fails { duckdb.provider.ProviderError } {
+    match name {
+        "bulk_insert" => ctx.bulk_insert(ent, mut st.rows)?,
+        "bulk_insert_with_build" => {
+            let fresh = build(1, ROW_COUNT, 0.0)
+            ctx.bulk_insert(ent, mut fresh)?
+        },
+        "save_insert" | "save_insert_batched" => {
+            let adds = std.mem.take(mut st.adds)
+            for r in move adds {
+                let _ = st.tracker.add("rows", move r)
+            }
+            ctx.save_changes(mut st.tracker)?.inserted
+        },
+        "save_update" | "save_update_batched" => {
+            for i in 0..SAVE_COUNT {
+                st.tracker.set_value(i, "Value", .Double((i + 1).to_f64() * 1.5 + st.increment))?
+            }
+            ctx.save_changes(mut st.tracker)?.updated
+        },
+        "read" => read_typed(ctx, rows_query())?.len(),
+        "filtered_read" => {
+            let q = rows_query().filter(duckdb.provider.col("Active").and(duckdb.provider.col("Value").gt(duckdb.provider.param(.Double(75000.0)))))
+            read_typed(ctx, q)?.len()
+        },
+        "point_lookup" => {
+            let found: u64 = 0
+            for _i in 0..LOOKUPS_PER_SAMPLE {
+                let id = st.next * 7919 % ROW_COUNT + 1
+                st.next = st.next + 1
+                found = found + read_one(ctx, id.to_i32())?.len()
+            }
+            found
+        },
+        "upsert" => ctx.upsert(ent, mut st.rows, duckdb.provider.UpsertOptions.by_primary_key())?,
+        _ => {
+            let q = duckdb.provider.QueryBuilder.from_table("facts")
+                .select([
+                    duckdb.provider.select_expr(duckdb.provider.col("Grp")),
+                    duckdb.provider.select_as(duckdb.provider.fn_count_all(), "Count"),
+                    duckdb.provider.select_as(duckdb.provider.fn_sum(duckdb.provider.col("Amount")), "Sum"),
+                    duckdb.provider.select_as(duckdb.provider.fn_avg(duckdb.provider.col("Amount")), "Average"),
+                ])
+                .group_by([duckdb.provider.col("Grp")])
+                .order_by(duckdb.provider.col("Grp"), false)
+            ctx.execute_query(q)?.collect_and_close()?.len()
+        },
+    }
+}
+
+priv fn out(s: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${s}\n")?
+}
+
+priv fn measure(name: str, warmup_seconds: u64, ctx: duckdb.provider.DbContext, ent: duckdb.provider.EntityMeta, mut st: State) needs { std.sys.Stdio, duckdb.sys.DuckDbApi, duckdb.provider.DbDiagnostics, std.Unsafe } fails { duckdb.provider.ProviderError, std.sys.IoError } {
+    let operations = if name == "point_lookup" { LOOKUPS_PER_SAMPLE } else { 1u64 }
+    setup(name, ctx, mut st)?
+    let spent: u64 = 0
+    let i: u64 = 0
+    while i < 3 || spent < warmup_seconds * 1000000000 {
+        prepare(name, ctx, mut st)?
+        let started = std.perf.now_ns()
+        let _ = operation(name, ctx, ent, mut st)?
+        spent = spent + (std.perf.now_ns() - started)
+        i = i + 1
+    }
+    for _s in 0..SAMPLE_COUNT {
+        prepare(name, ctx, mut st)?
+        let allocated_before = std.perf.heap_bytes()
+        let started = std.perf.now_ns()
+        let result = operation(name, ctx, ent, mut st)?
+        let ns = (std.perf.now_ns() - started) / operations
+        let allocated = (std.perf.heap_bytes() - allocated_before) / operations
+        out("sample,${name},${ns},${result},${allocated}")?
+    }
+}
+
+priv fn check_table(ctx: duckdb.provider.DbContext, name: str) needs { std.sys.Stdio, duckdb.sys.DuckDbApi, std.Unsafe } fails { duckdb.provider.ProviderError, std.sys.IoError } {
+    let r = ctx.sql_query_dynamic_raw("SELECT count(*) || '/' || sum(hash(\"Id\", \"Name\", \"Value\", \"Active\")) FROM rows", [])?.collect_and_close()?
+    if r[0][0] is .Varchar(s) {
+        out("check,${name},${s}")?
+    }
+}
+
+priv fn check_save(name: str, ctx: duckdb.provider.DbContext) needs { std.sys.Stdio, duckdb.sys.DuckDbApi, std.Unsafe } fails { duckdb.provider.ProviderError, std.sys.IoError } {
+    reset(ctx, 0)?
+    let tracker = duckdb.provider.ChangeTracker.new()
+    let adds = build(1, SAVE_COUNT, 0.0)
+    for r in move adds {
+        let _ = tracker.add("rows", move r)
+    }
+    let _ = ctx.save_changes(mut tracker)?
+    check_table(ctx, "${name}_insert")?
+    for i in 0..SAVE_COUNT {
+        tracker.set_value(i, "Value", .Double((i + 1).to_f64() * 1.5 + 1.0))?
+    }
+    let _ = ctx.save_changes(mut tracker)?
+    check_table(ctx, "${name}_update")?
+}
+
+priv fn check(ctx: duckdb.provider.DbContext, batching: duckdb.provider.DbContext, ent: duckdb.provider.EntityMeta) needs { std.sys.Stdio, duckdb.sys.DuckDbApi, duckdb.provider.DbDiagnostics, std.Unsafe } fails { duckdb.provider.ProviderError, std.sys.IoError } {
+    reset(ctx, ROW_COUNT)?
+    let ups = upsert_rows()
+    let _ = ctx.upsert(ent, mut ups, duckdb.provider.UpsertOptions.by_primary_key())?
+    check_table(ctx, "upsert")?
+
+    reset(ctx, 0)?
+    let rows = build(1, ROW_COUNT, 0.0)
+    let _ = ctx.bulk_insert(ent, mut rows)?
+    check_table(ctx, "bulk_insert")?
+
+    check_save("save", ctx)?
+    check_save("save_batched", batching)?
+
+    reset(ctx, ROW_COUNT)?
+    let read = read_typed(ctx, rows_query())?
+    let ids: i64 = 0
+    let lengths: u64 = 0
+    let doubled: f64 = 0.0
+    let active: u64 = 0
+    for r in read {
+        ids = ids + r.id.to_i64()
+        lengths = lengths + r.name.len()
+        doubled = doubled + r.value * 2.0
+        if r.active { active = active + 1 }
+    }
+    out("check,read,${read.len()}/${ids}/${lengths}/${doubled}/${active}")?
+}
+
+priv fn open(path: str, batching: bool) -> duckdb.provider.DbContext needs { duckdb.sys.DuckDbApi, duckdb.provider.DbDiagnostics, std.Unsafe } fails { duckdb.provider.ProviderError } {
+    let models = duckdb.provider.ModelRegistry.new()
+    models.register(entity())
+    let base = duckdb.provider.ProviderOptions.duckdb("Data Source=${path}").with_threads(1).with_max_batch_size(100)
+    let options = if batching { base.with_bulk_insert_batching().with_bulk_update_batching() } else { base }
+    duckdb.provider.DbContext.open_with_models(move options, move models)?
+}
+
+pub fn main() fails { duckdb.provider.ProviderError, std.sys.IoError, std.Malformed, std.Overflow } {
+    provide { std.sys.Host, std.Unsafe, duckdb.driver.DuckDbRuntime, duckdb.provider.DbDiagnostics.Noop } {
+        let args = std.os.args()
+        let dir = args[0].clone()
+        let name = args[1].clone()
+        let warmup_seconds = if args.len() > 2 { std.num.parse_u64(args[2])? } else { 1u64 }
+
+        if name == "cold" {
+            let cold = open("${dir}/cold.db", false)?
+            defer cold.close()
+            out("cold,${read_one(cold, 4242)?[0].name}")?
+            return
+        }
+
+        let ctx = open("${dir}/blood.db", false)?
+        defer ctx.close()
+        let batching = open("${dir}/blood.db", true)?
+        defer batching.close()
+        let engine = ctx.sql_query_dynamic_raw("SELECT version(), current_setting('threads')::VARCHAR", [])?.collect_and_close()?
+        if engine[0][0] is .Varchar(version) && engine[0][1] is .Varchar(threads) {
+            out("engine,${version},${threads}")?
+        }
+
+        let ent = entity()
+        let st = State { rows: [], adds: [], tracker: duckdb.provider.ChangeTracker.new(), next: 0, increment: 0.0 }
+        match name {
+            "idle" => {},
+            "check" => check(ctx, batching, ent)?,
+            "save_insert_batched" | "save_update_batched" => measure(name, warmup_seconds, batching, ent, mut st)?,
+            _ => measure(name, warmup_seconds, ctx, ent, mut st)?,
+        }
+    }
+}

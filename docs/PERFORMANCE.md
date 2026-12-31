@@ -207,6 +207,8 @@ one-million-row `ListAppenderBenchmark`, see
 For the publication-ready Java, Go, optimized EFCoreProvider, and stock
 DuckDB.NET 1.5.3 comparison, see
 [`DUCKDB-CROSS-DRIVER-BENCHMARK.md`](DUCKDB-CROSS-DRIVER-BENCHMARK.md).
+For time and memory compared with DuckDB.BloodProvider on DuckDB 2.0.1, see
+[`BLOOD-PROVIDER-BENCHMARK.md`](BLOOD-PROVIDER-BENCHMARK.md).
 
 ## Referenced-principal update fix
 
